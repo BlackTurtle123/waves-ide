@@ -113,3 +113,81 @@ child withdrawals, filter holder addresses, export CSV, and return to the IDE.
 A physical Ledger test requires unlocking the device, opening Waves, connecting,
 choosing an address and confirming it on-device, then comparing the displayed
 address with Ledger and switching to another address.
+
+## Ledger wallet sweep
+
+Open `/sweep` from the IDE footer. This **mainnet** tool discovers accounts in a
+chosen Ledger index range, inventories tokens/NFTs and protocol positions, prepares
+withdrawals, and quotes sales through Puzzle Swap or transfers to a chosen address.
+It reuses the IDE's Ledger 4.0.3 connection and protobuf signer. Version 4.0.3 was
+also the registry's latest `@waves/ledger` release when checked on 2026-11-28.
+Use desktop Chrome/Edge on HTTPS or localhost with the Waves app open. Physical
+Ledger discovery/signing remains a required manual acceptance check.
+
+1. Connect Ledger and choose an inclusive index range. Empty gaps do not stop the
+   scan. Repeat for other ranges and separately for other Ledger passphrases or
+   devices. There is no finite scan that proves every possible derived address
+   has been found. A public watch address can be inspected without a device.
+2. Review exits and coverage notices. Prepare individual actions or export all
+   current unsigned withdrawal drafts with their sender and Ledger index. An
+   exported batch is a snapshot, not an atomic executable plan. Refresh after
+   every confirmation: accrued rewards, cooldown claims and withdrawal limits
+   can make new actions available or change amounts. Mother DAO rewards should
+   be claimed before its exit because they increase the stake.
+3. Select a token for a Puzzle quote. Review expected proceeds, estimated rate,
+   minimum output, price impact and route. Proceeds use Puzzle's `cleanOut` after
+   aggregator fees. Quotes expire in 60 seconds; minimum output is enforced in
+   the call. Assets without a route can still be transferred, including NFTs.
+4. Enter a transfer destination. The WAVES transfer subtracts the calculated
+   transaction fee and chosen reserve (default 0.05 WAVES); use zero reserve only
+   for the final transfer after all other actions finish.
+5. Review the exact sender/recipient/fee/transaction, approve on Ledger, then
+   separately publish. Signed transactions are validated against current node
+   state before broadcast. Check confirmations and refresh the account; a node
+   accepting a transaction is not evidence of successful execution.
+
+### Withdrawal coverage
+
+| Protocol | Implemented actions and constraints |
+| --- | --- |
+| WAVES | Cancel native outgoing leases; contract leases need their own adapter |
+| PWR | Mother rewards, Mother/child exit, pre-start undoCommit, matured withdrawal claims |
+| PUZZLE | Classic staking withdrawal/rewards, respecting global and address caps |
+| AXLY / PETE | Token exits and reward claims; PETE NFT exits |
+| UNIT0 | Exit after unlock height and configuration checks |
+| SWOP | Reward claim and available stake exit; voting/launchpad locks remain visible |
+| WX | Unlock only after the contract's lock end boundary |
+| NSBT | Reward claim and exit with current commission displayed; governance release checked |
+| SURF | Reward claim and exit subject to the Neutrino swap-period restriction |
+| L2MP | Lease cancellation and matured claim; paused withdrawals remain blocked |
+| PLUTO | Staked-token exit; rounding dust and disabled onboarding exits are flagged |
+| VIRES | Unlocked VIRES and dividend claim through the reviewed router, without relocking |
+
+**This is not universal protocol coverage.** Lending collateral/debt, liquidity
+pools, SWOP vote removal, L2MP→UNIT0 conversion and protocols without an adapter
+still need separate handling. Indexer balances are hints, never transaction
+amounts. All unresolved notices remain visible; the tool never labels an account
+fully emptied automatically. Scripted/multisig accounts need the IDE's appropriate
+proof workflow. The sweep signer supports ordinary signature accounts and the
+known empty v6 dApp script only.
+
+Discovery queries `nodes.wx.network`, the public Wscan portfolio API, and Puzzle's
+public quote API. These services see queried public addresses/assets. History and
+NFT pagination are bounded and report truncation. Request failures report missing
+coverage instead of zero balances. Monetary transaction values use exact signed
+64-bit strings, and unsafe JSON numbers are rejected. Quotes are bound to their
+input/output assets, amount and route parameters. Reviewed third-party contract
+fingerprints in `src/sweep/protocols.ts` block preparation/signing after a script
+upgrade; the PWR adapter follows the live DAO config described above.
+
+Contract semantics were reviewed from deployed scriptInfo/decompile and read-only
+evaluations on 2026-11-28. Puzzle's quote/call integration was cross-checked against
+[puzzlenetwork/puzzle-swap](https://github.com/puzzlenetwork/puzzle-swap/tree/9a87c020b03abe79c0a4eed06f0354ebcb9a9e58).
+No private key or seed is requested, and no funds move during scanning, quoting or
+exporting drafts. Inventory and receipts are in memory; export before closing.
+
+Validation: `npm run test:sweep`, `npm run test:dao`, `npm run test:ledger`,
+`npx tsc --noEmit`, and `NODE_OPTIONS=--openssl-legacy-provider npm run dist`.
+Manual acceptance still required: connect a current Ledger/Waves app, confirm two
+account indices, sign a chosen small withdrawal/transfer, publish it, verify its
+confirmation, and refresh. Do not use test fixtures as funded wallets.

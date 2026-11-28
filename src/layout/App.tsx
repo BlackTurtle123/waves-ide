@@ -7,6 +7,7 @@ import SettingsDialog from './Dialogs/SettingsDialog';
 import ImportAccountDialog from './Dialogs/ImportAccountDialog';
 import Footer from './Footer';
 import Dao from './Dao';
+import Sweep from './Sweep';
 import Main from './Main';
 import Bottom from './Bottom';
 import SidePanel from './SidePanel';
@@ -58,6 +59,7 @@ export default class App extends React.Component<IInjectedProps> {
                 <Router history={this.props.history}>
                     <Switch>
                     <Route exact path="/dao" render={() => <Dao/>}/>
+                    <Route exact path="/sweep" render={() => <Sweep/>}/>
                     <Route render={() => <div className={styles.layout}>
                         <div className={styles.sideAndMain}>
                             <SidePanel storeKey="explorer" resizeSide="right" closedSize={24} minSize={225}/>
@@ -90,4 +92,3 @@ const ThemeHandler: React.FC<IThemeHandlerProps> = (props) => {
     useEffect(() => document.documentElement.setAttribute('data-theme', props.theme));
     return <>{props.children}</>;
 };
-
