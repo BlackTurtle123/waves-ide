@@ -2,9 +2,14 @@ import React, {useEffect, useRef, useState} from 'react';
 import {Link} from 'react-router-dom';
 import {ledgerConnection, ledgerError, ledgerUnavailableReason} from '../../utils/ledger';
 import {AccountReport, Asset, ExitAction, Quote, formatUnits, getQuote, inspectAccount, json, minus, prepare,
-    prepareTransfer, quoteTemplate, request, scanRange, units} from '../../sweep/data';
+    prepareTransfer, quoteTemplate, request, refreshTokenBalances, scanRange, units} from '../../sweep/data';
 import styles from './styles.less';
 import {verifyProtocol} from '../../sweep/protocols';
+import {checkAssetQuotes, QuoteCheck, visibleForQuoteFilter} from '../../sweep/quotes';
+import Long from 'long';
+import {LedgerAccount} from '../../utils/ledger.transaction';
+import {discoveredIndexedPositions} from '../../sweep/reconcile';
+import {ScriptCheck, verifyAmmScripts, ammScanRequest, inspectAmm} from '../../sweep/amm';
 
 const explorer = (value: string) => 'https://w8.io/' + value;
 function Address({value}: {value: string}) {return <a className={styles.address} href={explorer(value)} target="_blank" rel="noopener noreferrer">{value}</a>;}
@@ -17,7 +22,7 @@ function reserveUnits(text: string): string {
     const [whole, fraction = ''] = text.split('.');
     return units((whole + fraction.padEnd(8, '0')).replace(/^0+(?=\d)/, ''));
 }
-interface Review {report: AccountReport; title: string; tx: any; quote?: Quote; signed?: any;}
+interface Review {report: AccountReport; title: string; tx: any; quote?: Quote; signed?: any; checks?: ScriptCheck[];}
 
 export default function Sweep() {
     const reviewPanel = useRef<HTMLElement | null>(null);
@@ -28,7 +33,9 @@ export default function Sweep() {
     const [status, setStatus] = useState('');
     const [error, setError] = useState('');
     const [start, setStart] = useState(0);
-    const [end, setEnd] = useState(29);
+    const [end, setEnd] = useState(49);
+    const [indexedAccounts, setIndexedAccounts] = useState<LedgerAccount[]>([]);
+    const [scanErrors, setScanErrors] = useState<{address: string; index: number; message: string}[]>([]);
     const [range, setRange] = useState('No Ledger range scanned yet');
     const [watch, setWatch] = useState('');
     const [recipient, setRecipient] = useState('');
@@ -37,10 +44,14 @@ export default function Sweep() {
     const [slippage, setSlippage] = useState('1');
     const [quote, setQuote] = useState<{asset: Asset; value: Quote; address: string; outDecimals: number; outName: string}>();
     const [review, setReview] = useState<Review>();
-    const [receipts, setReceipts] = useState<{id: string; title: string; status?: string}[]>([]);
+    const [receipts, setReceipts] = useState<{id: string; title: string; status?: string; address?: string}[]>([]);
     const [showEmpty, setShowEmpty] = useState(false);
     const [historyPages, setHistoryPages] = useState(20);
+    const [hideUnquoted, setHideUnquoted] = useState(false);
+    const [quoteChecks, setQuoteChecks] = useState<{[asset: string]: QuoteCheck}>({});
+    const [quoteOutput, setQuoteOutput] = useState({name: 'WAVES', decimals: 8});
     const active = reports.find(r => r.account.address === selected);
+    useEffect(() => {setHideUnquoted(false);setQuoteChecks({});}, [active, output, reserve, slippage]);
     useEffect(() => {if (review) reviewPanel.current?.scrollIntoView({behavior: 'smooth', block: 'start'});}, [review]);
     useEffect(() => {if (quote) quotePanel.current?.scrollIntoView({behavior: 'smooth', block: 'center'});}, [quote]);
     const controller = useRef<AbortController>();
@@ -57,31 +68,65 @@ export default function Sweep() {
         if (locked.current) return;
         locked.current = true; controller.current = new AbortController(); setBusy(true); setError('');
         try {await work(controller.current.signal);} catch (e) {if (mounted.current) setError(ledgerError(e));}
-        finally {locked.current = false; if (mounted.current) {setBusy(false); setStatus('');}}
+        finally {locked.current = false; if (mounted.current) {setBusy(false); setStatus(''); setReports(old => old.map(r => r.scanStatus && r.scanStatus.startsWith('Scanning ') ? {...r, scanStatus: 'Protocol scan incomplete. Refresh account to retry; fetched balances are retained.'} : r));}}
+    };
+    const scanAccounts = async (signal: AbortSignal, derive: (index: number) => Promise<LedgerAccount[]>) => {
+        let count = 0, failures = 0; setScanErrors([]);
+        setRange(`Scanning indices ${start}–${end}`);
+        const derived: LedgerAccount[] = [];
+        let scanRequest = request(signal);
+        await scanRange(start, end, async index => {
+            const page = await derive(index); derived.push(...page.filter(a => a.index <= end));
+            scanRequest = ammScanRequest(derived.map(a => a.address), request(signal));
+            return page;
+        }, async account => {
+            setStatus(`Inspecting Ledger index ${account.index} · ${account.address}. Ledger can be disconnected.`);
+            return inspectAccount(account, signal, scanRequest, historyPages, storeReport);
+        }, report => {storeReport(report); count++; setRange(`Indices ${start}–${end}: ${count} accounts checked`);}, cancelled,
+        (account, error) => {failures++; setScanErrors(old => [...old, {address: account.address, index: account.index, message: error.message}]);});
+        setRange(`Indices ${start}–${end}: ${count} accounts checked, ${failures} failed. Other indices and Ledger passphrases are not covered.`);
     };
     const connectAndScan = () => run(async signal => {
         setStatus('Unlock Ledger, open Waves, then choose the device.');
         if (!ledgerConnection.getAccounts(87).length) await ledgerConnection.connect(87, cancelled);
-        let count = 0;
-        setRange(`Scanning indices ${start}–${end}`);
-        await scanRange(start, end, index => ledgerConnection.discoverAccounts(index, 87, cancelled),
-            async account => {setStatus(`Inspecting Ledger index ${account.index} · ${account.address}`);
-                return inspectAccount(account, signal, request(signal), historyPages);}, report => {
-                storeReport(report); count++; setRange(`Indices ${start}–${end}: ${count} accounts checked`);
-            }, cancelled);
-        setRange(`Completed indices ${start}–${end}. Other indices and Ledger passphrases are not covered.`);
+        setIndexedAccounts([]);
+        await scanAccounts(signal, async index => {
+            setStatus(`Indexing Ledger addresses ${index}–${Math.min(index + 9, end)} before network scanning…`);
+            const page = await ledgerConnection.discoverAccounts(index, 87, cancelled);
+            setIndexedAccounts(old => [...old, ...page.filter(a => a.index <= end)]); return page;
+        });
+    });
+    const scanIndexed = () => run(signal => scanAccounts(signal, index => Promise.resolve(indexedAccounts.filter(a => a.index >= index && a.index < index + 10))));
+    const indexedRangeReady = indexedAccounts.filter(a => a.index >= start && a.index <= end).length === end - start + 1;
+    const reconnectLedger = () => run(async () => {
+        setStatus('Reconnect Ledger, unlock it and open Waves, then choose the device.');
+        await ledgerConnection.connect(87, cancelled);
     });
     const refresh = (report: AccountReport) => run(async signal => {
         setStatus('Refreshing balances, protocol positions and history…'); setQuote(undefined); setReview(undefined);
-        storeReport(await inspectAccount(report.account, signal, request(signal), historyPages));
+        storeReport(await inspectAccount(report.account, signal, request(signal), historyPages, storeReport));
+    });
+    const refreshBalances = (report: AccountReport) => run(async signal => {
+        setStatus('Refreshing token balances directly from the node…'); setQuote(undefined); setReview(undefined);
+        storeReport(await refreshTokenBalances(report, request(signal)));
     });
     const exit = (report: AccountReport, action: ExitAction) => run(async signal => {
         setStatus('Rechecking the position before preparing…'); setReview(undefined);
-        const fresh = await inspectAccount(report.account, signal, request(signal), historyPages); storeReport(fresh);
+        const req = request(signal);
+        let fresh: AccountReport;
+        if (action.id.startsWith('amm:') && action.checks && action.checks.length) {
+            fresh = await refreshTokenBalances(report, req);
+            const address = action.checks[0].address;
+            const prior = report.ammPositions.find(p => p.address === address);
+            const amm = await inspectAmm(report.account.address, fresh.assets, req, signal, [{address, name: prior ? prior.name : address}]);
+            fresh = {...fresh, actions: [...fresh.actions.filter(a => !a.id.startsWith('amm:' + address + ':')), ...amm.actions],
+                ammPositions: [...fresh.ammPositions.filter(p => p.address !== address), ...amm.positions], issues: [...fresh.issues, ...amm.notes]};
+        } else fresh = await inspectAccount(report.account, signal, req, historyPages, storeReport);
+        storeReport(fresh);
         const current = fresh.actions.find(a => a.id === action.id);
         if (!current) throw new Error('This action is no longer available. The account has been refreshed.');
-        const tx = await prepare(fresh.account, current.tx, request(signal));
-        setReview({report: fresh, title: current.title + ' · ' + current.detail, tx});
+        const tx = await prepare(fresh.account, current.tx, request(signal), current.checks);
+        setReview({report: fresh, title: current.title + ' · ' + current.detail, tx, checks: current.checks});
     });
     const transfer = (report: AccountReport, asset: Asset) => run(async signal => {
         setStatus('Checking current balance and transfer fee…'); setReview(undefined);
@@ -108,10 +153,26 @@ export default function Sweep() {
         else minus(units((await req(`/assets/balance/${active.account.address}/${q.assetIn}`)).balance), q.amountIn);
         setReview({report: active, title: `Swap ${formatUnits(q.amountIn, quote.asset.decimals)} ${quote.asset.name} → ${quote.outName}`, tx, quote: q});
     });
+    const checkQuotes = () => run(async signal => {
+        if (!active) return;
+        const outId = output.trim(); const req = request(signal);
+        const details = outId === 'WAVES' ? {name: 'WAVES', decimals: 8} : await req('/assets/details/' + encodeURIComponent(outId));
+        setQuoteOutput(details); setQuoteChecks({});
+        const ranked = active.assets.slice().sort((a, b) => {
+            const value = (id: string) => {const item = active.indexedBalances.find(p => p.assetId === id); const usd = Number(item && item.amounts && item.amounts.usd); return Number.isFinite(usd) ? usd : 0;};
+            return value(b.id) - value(a.id);
+        });
+        await checkAssetQuotes(ranked, outId, async asset => {
+            setStatus('Checking Puzzle quote for ' + asset.name + '…');
+            const amount = asset.id === 'WAVES' ? minus(active.available, reserveUnits(reserve)) : asset.balance;
+            return getQuote(asset.id, outId, amount, Math.round(Number(slippage) * 100), signal);
+        }, (asset, result) => setQuoteChecks(old => ({...old, [asset.id]: result})), cancelled);
+    });
     const sign = () => run(async signal => {
         if (!review || review.signed) return;
         if (review.quote) quoteTemplate(review.quote);
         if (review.tx.dApp) await verifyProtocol(review.tx.dApp, request(signal));
+        await verifyAmmScripts(review.checks || [], request(signal));
         const a = review.report.account;
         if (a.index === undefined) throw new Error('Connect and scan the Ledger that holds this address, or export the draft to the IDE signer.');
         const currentScript = await request(signal)('/addresses/scriptInfo/' + a.address);
@@ -130,22 +191,37 @@ export default function Sweep() {
         const req = request(signal); const validation = await req('/debug/validate', review.signed);
         if (validation.valid !== true) throw new Error(validation.error || 'Node validation failed.');
         setStatus('Publishing the transaction you reviewed…');
+        await verifyAmmScripts(review.checks || [], req);
         const result = await req('/transactions/broadcast', review.signed);
         if (!result.id) throw new Error('Node did not return a transaction ID. Check the explorer before retrying.');
-        setReceipts(old => [{id: result.id, title: review.title}, ...old]); setReview(undefined); setQuote(undefined);
+        setReceipts(old => [{id: result.id, title: review.title, address: review.report.account.address}, ...old]); setReview(undefined); setQuote(undefined);
         setStatus('Submitted. Waiting for confirmation…');
-        // Refresh is explicit: UTX acceptance does not mean execution succeeded.
+        // UTX acceptance is not confirmation. Poll briefly, never resubmit, and
+        // retain the receipt even when the user stops or the node is unavailable.
+        const confirmationDeadline = Date.now() + 45000;
+        for (let attempt = 0; attempt < 15 && Date.now() < confirmationDeadline; attempt++) {
+            await new Promise<void>(resolve => {const done = () => {clearTimeout(timer); signal.removeEventListener('abort', done); resolve();}; const timer = setTimeout(done, 3000); signal.addEventListener('abort', done); if (signal.aborted) done();});
+            if (signal.aborted) return;
+            let confirmed: any;
+            try {confirmed = await req('/transactions/info/' + result.id);} catch (e) {if (signal.aborted) return; continue;}
+            if (!confirmed.height) continue;
+            const failed = confirmed.applicationStatus === 'script_execution_failed';
+            setReceipts(old => old.map(r => r.id === result.id ? {...r, status: failed ? 'Failed on chain — inspect before retrying' : 'Confirmed at block ' + confirmed.height} : r));
+            setStatus('Refreshing balances after confirmation…');
+            storeReport(await refreshTokenBalances(review.report, req));
+            return;
+        }
     });
     const exportExits = () => run(async signal => {
         const drafts: any[] = [], notices: any[] = [];
         for (const report of reports.filter(r => r.used)) {
             setStatus('Preparing unsigned exits for ' + report.account.address);
             const fresh = await inspectAccount(report.account, signal, request(signal), historyPages); storeReport(fresh);
-            notices.push({address: fresh.account.address, issues: fresh.issues, positions: fresh.positions});
+            notices.push({address: fresh.account.address, issues: fresh.issues, positions: fresh.positions, ammPositions: fresh.ammPositions});
             for (const action of fresh.actions) {
                 try {
                     drafts.push({sender: fresh.account.address, ledgerIndex: fresh.account.index, title: action.title,
-                        detail: action.detail, transaction: await prepare(fresh.account, action.tx, request(signal))});
+                        detail: action.detail, scriptChecks: action.checks, transaction: await prepare(fresh.account, action.tx, request(signal), action.checks)});
                 } catch (e) {
                     if (signal.aborted) throw e;
                     notices.push({address: fresh.account.address, action: action.title, error: e.message});
@@ -165,6 +241,11 @@ export default function Sweep() {
             } catch (e) {if (signal.aborted) throw e; checked.push({...receipt, status: 'Confirmation unavailable; inspect the explorer before retrying'});}
         }
         setReceipts(checked);
+        const addresses = new Set(checked.filter(r => r.status.startsWith('Confirmed') && r.address).map(r => r.address));
+        for (const report of reports.filter(r => addresses.has(r.account.address))) {
+            setStatus('Refreshing confirmed account balances…');
+            storeReport(await refreshTokenBalances(report, request(signal)));
+        }
     });
     const display = reports.filter(r => showEmpty || r.used || r.issues.length > 0);
     return <main className={styles.page}><div className={styles.shell}>
@@ -179,14 +260,17 @@ export default function Sweep() {
                 <label>History per account<select value={historyPages} disabled={busy} onChange={e => setHistoryPages(Number(e.target.value))}>
                     <option value={20}>Up to 2,000 transactions</option><option value={100}>Up to 10,000 transactions</option><option value={1000}>Up to 100,000 transactions</option>
                 </select></label>
-                <button className={styles.primary} disabled={busy || !!ledgerUnavailableReason()} onClick={connectAndScan}>Connect Ledger & scan</button>
+                <button className={styles.primary} disabled={busy || !!ledgerUnavailableReason()} onClick={connectAndScan}>Index Ledger addresses & scan</button>
+                <button disabled={busy || !indexedRangeReady} onClick={scanIndexed}>Scan indexed addresses</button>
+                <button disabled={busy || !!ledgerUnavailableReason()} onClick={reconnectLedger}>Reconnect Ledger</button>
                 {busy && <button onClick={() => controller.current?.abort()}>Stop</button>}
             </div>
             {ledgerUnavailableReason() && <p>{ledgerUnavailableReason()}</p>}
-            <small>{range}</small>
+            <small>{range}</small>{indexedAccounts.length > 0 && <small>{indexedAccounts.length} Ledger addresses indexed in this session. Rescanning these addresses does not require Ledger.</small>}
+            {scanErrors.map(e => <p key={e.address} className={styles.error}>Ledger index {e.index}: {e.message} <Address value={e.address}/> — retry this index or inspect the address.</p>)}
             <div className={styles.row}><input className={styles.wide} value={watch} disabled={busy} onChange={e => setWatch(e.target.value)} placeholder="Or inspect a mainnet address without connecting" aria-label="Watch address"/>
-                <button disabled={busy || !watch.trim()} onClick={() => run(async signal => {setStatus('Inspecting address…'); const r = await inspectAccount({address: watch.trim(), publicKey: ''}, signal, request(signal), historyPages);storeReport(r);setSelected(r.account.address);})}>Inspect address</button>
-                <button disabled={busy || !reports.length} onClick={() => save({range, reports, receipts}, 'waves-sweep-inventory.json')}>Export inventory</button>
+                <button disabled={busy || !watch.trim()} onClick={() => run(async signal => {setStatus('Inspecting address…'); const r = await inspectAccount({address: watch.trim(), publicKey: ''}, signal, request(signal), historyPages, storeReport);storeReport(r);setSelected(r.account.address);})}>Inspect address</button>
+                <button disabled={busy || !reports.length} onClick={() => save({range, indexedAccounts, reports, receipts}, 'waves-sweep-inventory.json')}>Export inventory</button>
                 <button disabled={busy || !reports.some(r => r.actions.length > 0)} onClick={exportExits}>Export all withdrawal drafts</button></div>
         </section>
         {status && <p className={styles.status} role="status">{status}</p>}
@@ -204,14 +288,19 @@ export default function Sweep() {
         </aside><div>
             {active ? <>
                 <section className={styles.panel}><div className={styles.heading}><h2>2 · Unlock funds</h2><button disabled={busy} onClick={() => refresh(active)}>Refresh account</button></div>
-                    <Address value={active.account.address}/><small>Checked at block {active.height.toLocaleString()} · {new Date(active.scannedAt).toLocaleTimeString()}</small>
+                    <Address value={active.account.address}/>{active.scanStatus && <p className={styles.warning}>{active.scanStatus}</p>}<small>Checked at block {active.height.toLocaleString()} · {new Date(active.scannedAt).toLocaleTimeString()}</small>
                     {active.actions.map(a => <div className={styles.item} key={a.id}><div><strong>{a.title}</strong><small>{a.detail}</small></div><button disabled={busy} onClick={() => exit(active, a)}>Prepare</button></div>)}
                     {!active.actions.length && <p>No supported exit is currently available. Check locked positions and protocol coverage below.</p>}
                     {active.positions.map(p => <div key={p.dao} className={styles.item}><div><strong>{p.name}</strong><small>{p.status}</small>
                         <span>{formatUnits(p.committed)} committed · {formatUnits(p.withdrawing)} withdrawing</span>
                         {p.withdrawHeight !== undefined && <small>Claim at block {p.withdrawHeight.toLocaleString()}</small>}</div></div>)}
-                    <details open><summary>Protocol coverage · {active.issues.length} notices to reconcile</summary>
-                        <p>Direct actions cover native WAVES leases, PWR DAO exits/rewards, classic PUZZLE staking, AXLY, PETE/NFT staking, UNIT0, SWOP, WX locks, NSBT/SURF, L2MP, PLUTO and VIRES locks/dividends. Lending markets, LP positions and other protocols still require separate withdrawal adapters.</p>
+                    {active.ammPositions.map(p => <div key={p.address} className={styles.item}><div><strong>{p.name}</strong>
+                        <small>{formatUnits(p.staked, p.decimals)} LP staked · {formatUnits(p.wallet, p.decimals)} LP in wallet</small>
+                        <small>{p.status}</small><Address value={p.address}/></div></div>)}
+                    {active.locked.filter(p => !active.ammPositions.some(a => a.lp === p.assetId) && !p.name.startsWith('PWR')).map((p, i) => <div className={styles.item} key={'locked:' + i}><div><strong>{p.name}</strong><small>{formatUnits(p.amount, p.decimals)} held in protocol</small></div></div>)}
+                    {discoveredIndexedPositions(active).map((p, i) => <div className={styles.item} key={'indexed:' + i}><div><strong>{p.name}</strong><small>{p.amount} · {p.kind} · reported by Wscan</small><small>Discovery reference; may include positions listed above. Available withdrawal actions use current on-chain amounts.</small></div></div>)}
+                    <details open><summary>Protocol coverage · {active.issues.length} coverage notices</summary>
+                        <p>Direct actions cover native WAVES leases, PWR DAO exits/rewards, classic PUZZLE staking, AXLY, PETE/NFT staking, UNIT0, SWOP, WX locks, NSBT/SURF, L2MP, PLUTO and VIRES locks/dividends. Puzzle and Arkimals AMM positions are discovered from the pool catalog and chain state, including staked LP. Lending markets, other AMMs and unreviewed pool contracts still require separate withdrawal adapters.</p>
                         {active.indexed.map((p, i) => <div className={styles.item} key={i}><div><strong>{p.dapp_name || p.dapp}</strong><small>Wscan reports claimable rewards. Match this entry to the available actions; otherwise it needs a separate adapter.</small><Address value={p.dapp}/></div></div>)}
                         {active.issues.map((issue, i) => <p className={styles.warning} key={i}>{issue}</p>)}
                         <h3>Contracts found in transaction history</h3><p>Past interaction does not prove a remaining balance. This list also does not cover positions deposited by other accounts.</p>
@@ -219,13 +308,26 @@ export default function Sweep() {
                         <a href={`https://wscan.io/${active.account.address}/portfolio`} target="_blank" rel="noopener noreferrer">Cross-check the Wscan portfolio ↗</a>
                     </details>
                 </section>
-                <section className={styles.panel}><h2>3 · Sell or transfer</h2><p>Refresh after every confirmed withdrawal. Keep WAVES for remaining claims and swaps; transfer the last WAVES only when finished.</p>
+                <section className={styles.panel}><div className={styles.heading}><h2>3 · Sell or transfer</h2><button disabled={busy} onClick={() => refreshBalances(active)}>Refresh token balances</button></div>
+                    <small>Token balances checked {active.balancesAt ? new Date(active.balancesAt).toLocaleTimeString() : 'during the account scan'}. This refresh skips protocol scans; use Refresh account for NFTs and withdrawal positions.</small><p>Refresh after every confirmed withdrawal. Keep WAVES for remaining claims and swaps; transfer the last WAVES only when finished.</p>
                     <div className={styles.row}><label className={styles.wide}>Transfer destination<input value={recipient} disabled={busy} onChange={e => {setRecipient(e.target.value);setReview(undefined);}} placeholder="3P…"/></label>
                         <label>Keep WAVES for fees<input value={reserve} disabled={busy} onChange={e => {setReserve(e.target.value);setQuote(undefined);setReview(undefined);}}/></label></div>
                     <div className={styles.row}><label className={styles.wide}>Puzzle output asset<input value={output} disabled={busy} onChange={e => {setOutput(e.target.value);setQuote(undefined);setReview(undefined);}} placeholder="WAVES or asset ID"/></label>
                         <label>Slippage %<input type="number" min="0" max="5" step="0.1" value={slippage} disabled={busy} onChange={e => {setSlippage(e.target.value);setQuote(undefined);setReview(undefined);}}/></label></div>
-                    {active.assets.filter(a => a.balance !== '0').sort((a, b) => a.id === 'WAVES' ? 1 : b.id === 'WAVES' ? -1 : 0).map(a => <div className={styles.item} key={a.id}>
-                        <div><strong>{a.name}{a.nft ? ' · NFT' : ''}</strong><small>{a.id}</small><span>{formatUnits(a.balance, a.decimals)}</span></div>
+                    <div className={styles.row}><label><input type="checkbox" checked={hideUnquoted} disabled={busy} onChange={e => {setHideUnquoted(e.target.checked); if (e.target.checked) checkQuotes();}}/> Hide assets without a swap quote</label>
+                        <button disabled={busy} onClick={checkQuotes}>Recheck quotes</button></div>
+                    {hideUnquoted && <small>Ordered by quoted proceeds. {active.assets.filter(a => a.balance !== '0' && !visibleForQuoteFilter(a, quoteChecks[a.id], output.trim())).length} assets hidden (no route or NFT). Output-token holdings, unchecked assets and request errors stay visible. Checks cover all fungible assets; Stop keeps completed results. Quotes are refreshed before preparing a swap. Uncheck to transfer hidden assets.</small>}
+                    {active.assets.filter(a => a.balance !== '0' && (!hideUnquoted || visibleForQuoteFilter(a, quoteChecks[a.id], output.trim()))).sort((a, b) => {
+                        if (hideUnquoted) {
+                            const qa = quoteChecks[a.id], qb = quoteChecks[b.id];
+                            if (qa && qa.status === 'quoted' && qb && qb.status === 'quoted') return Long.fromString(qb.quote.expectedOut).compare(Long.fromString(qa.quote.expectedOut));
+                            if (qa && qa.status === 'quoted') return -1;
+                            if (qb && qb.status === 'quoted') return 1;
+                        }
+                        return a.id === 'WAVES' ? 1 : b.id === 'WAVES' ? -1 : 0;
+                    }).map(a => <div className={styles.item} key={a.id}>
+                        <div><strong>{a.name}{a.nft ? ' · NFT' : ''}</strong><small>{a.id}</small><span>{formatUnits(a.balance, a.decimals)}</span>
+                            {quoteChecks[a.id] && <small>{quoteChecks[a.id].status === 'quoted' ? `Quote: ${formatUnits((quoteChecks[a.id] as {status: 'quoted'; quote: Quote}).quote.expectedOut, quoteOutput.decimals)} ${quoteOutput.name}` : (quoteChecks[a.id] as {message: string}).message}</small>}</div>
                         <div className={styles.row}><button disabled={busy || a.nft || a.id === output.trim()} onClick={() => quoteAsset(active, a)}>Puzzle quote</button>
                             <button disabled={busy || !recipient.trim()} onClick={() => transfer(active, a)}>Transfer</button></div></div>)}
                     {quote && quote.address === active.account.address && <div className={styles.quote} ref={quotePanel}>
@@ -244,9 +346,12 @@ export default function Sweep() {
             <p>Fee: {formatUnits(review.tx.fee)} WAVES · Mainnet · Proof slot 1</p>
             <pre>{JSON.stringify(review.signed || review.tx, null, 2)}</pre>
             <div className={styles.row}><button disabled={busy} onClick={() => save(review.signed || review.tx, 'waves-sweep-transaction.json')}>Export JSON</button>
+                {!review.signed && <button disabled={busy || !!ledgerUnavailableReason()} onClick={reconnectLedger}>Reconnect Ledger</button>}
                 <button disabled={busy || !!review.signed || review.report.account.index === undefined} onClick={sign}>Sign with Ledger</button>
                 <button className={styles.primary} disabled={busy || !review.signed} onClick={publish}>Publish reviewed transaction</button></div>
             <small>Signing requires approval on Ledger. Publishing is a separate action. Rejected or failed transactions stop here.</small>
+            {busy && <p className={styles.status} role="status">{status}</p>}
+            {error && <p className={styles.error} role="alert">{error}</p>}
         </section>}
         {receipts.length > 0 && <section className={styles.panel}><h2>Submitted transactions</h2><button disabled={busy} onClick={checkReceipts}>Check confirmations</button><p>Open each transaction to confirm execution, then refresh its account.</p>{receipts.map(r => <p key={r.id}><a href={explorer(r.id)} target="_blank" rel="noopener noreferrer">{r.title} · {r.id}</a><small>{r.status || 'Submitted; confirmation not yet checked'}</small></p>)}</section>}
         <footer>Coverage is bounded by the scanned account range, history depth and supported protocols. Cooldowns, debt, custom scripts and assets without liquidity can prevent a complete exit. No account is labelled fully swept automatically.</footer>

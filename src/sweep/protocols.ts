@@ -1,6 +1,7 @@
 import Long from 'long';
 import {libs} from '@waves/waves-transactions';
 import {ExitAction, Request, formatUnits, units} from './data';
+import {LockedBalance} from './reconcile';
 import {operationBlock, validAddress} from '../dao/data';
 
 // Fingerprints of the deployed scripts reviewed on 2026-11-28. An upgrade
@@ -58,9 +59,17 @@ export function evaluationValue(result: any): any {
     if (result.type === 'Array') return result.value.map(evaluationValue);
     throw new Error('Unsupported contract evaluation type: ' + result.type);
 }
-export async function inspectProtocols(user: string, height: number, req: Request): Promise<{actions: ExitAction[]; notes: string[]; detected: boolean}> {
+export async function inspectProtocols(user: string, height: number, req: Request): Promise<{actions: ExitAction[]; notes: string[]; detected: boolean; locked: LockedBalance[]}> {
     if (!validAddress(user)) throw new Error('Invalid mainnet account.');
     const actions: ExitAction[] = [], notes: string[] = [];
+    const lockedBalances: LockedBalance[] = [];
+    const tokens: {[id: string]: [string, number]} = {
+        axly: ['DcAbWMXrfMeooG1BrZ9ipiseFSVm7zxTs1XZKRp6DVeZ', 8], pete: ['GAzAEjApmjMYZKPzri2g2VUXNvTiQGF7KDYZFFsP3AEq', 8],
+        unit0: ['GjwAHMjqWzYR4LgoNy91CxUKAGJN79h2hseZoae4nU8t', 8], swop: ['Ehie5xYpeN8op1Cctc6aGUrqx8jq3jtf1DSjXDbfm7aT', 8],
+        wx: ['Atqv59EYzjFGuitKVnMRk6H8FukjoV3ktPorbEys25on', 8], nsbt: ['6nSpVyNH7yM69eg446wrQR94ipbbcmZMU1ENPwanC97g', 6],
+        surf: ['At8D6NFFpheCbvKVnjVoeLL84Eo8NZn6ovManxfLaFWL', 6], l2mp: ['7scqyYoVsNrpWbTAc78eRqNVcYLxMPzZs8EQfX7ruJAg', 8],
+        pluto: ['Ajso6nTTjptu2UHLx6hfSXVtHFtRBJCkKYd5SAyj7zf5', 8], vires: ['DSbbhLsSTeDg5Lsiufk2Aneh3DjVqJuPr2M9uU1gwy5p', 8]
+    };
     let detected = false;
     const quoted = `"${user}"`, addr = `Address(base58'${user}')`;
     for (const p of PROTOCOLS) {
@@ -81,10 +90,13 @@ export async function inspectProtocols(user: string, height: number, req: Reques
             };
             const add = (id: string, title: string, detail: string, fn: string, args: any[] = []) => actions.push({id: p.id + ':' + id,
                 title: `${title} · ${p.name}`, detail, tx: {type: 16, version: 2, dApp: p.address, call: {function: fn, args}, payment: []}});
+            const recordLocked = (amount: string) => {
+                if (amount !== '0') lockedBalances.push({assetId: tokens[p.id][0], decimals: tokens[p.id][1], amount: units(amount), name: p.name, protocol: p.address});
+            };
             const integer = (value: string) => ({type: 'integer', value});
             const string = (value: string) => ({type: 'string', value});
             if (p.id === 'axly' || p.id === 'pete') {
-                const staked = units(data[user + '_userTokenStaked'] || 0);
+                const staked = units(data[user + '_userTokenStaked'] || 0); recordLocked(staked);
                 if (staked !== '0') add('unstake', 'Unstake', formatUnits(staked) + ' tokens · claim accrued rewards after withdrawal', 'unstake', [integer(staked)]);
                 const rewards = await Promise.all((p.id === 'pete' ? ['claimCalc', 'claimCalcNft', 'claimCalcUSDT'] : ['claimCalc']).map(fn => evaluate(`${fn}(${quoted})`)));
                 const reward = rewards.some(r => units(r._2) !== '0') ? '1' : '0';
@@ -94,7 +106,7 @@ export async function inspectProtocols(user: string, height: number, req: Reques
                     if (match && e.value === true) add('nft:' + match[1], 'Unstake NFT', match[1], 'unstakeNFT', [string(match[1])]);
                 }
             } else if (p.id === 'unit0') {
-                const amount = units(data['staked_' + user] || 0);
+                const amount = units(data['staked_' + user] || 0); recordLocked(amount);
                 if (amount === '0') continue;
                 if (!validAddress(data.config)) throw new Error('Unknown UNIT0 configuration.');
                 const config: any = {}; (await req('/addresses/data/' + data.config)).forEach((e: any) => config[e.key] = e.value);
@@ -105,7 +117,7 @@ export async function inspectProtocols(user: string, height: number, req: Reques
                 if (height < unlock) notes.push(`${p.name}: ${formatUnits(amount)} UNIT0 locked until block ${unlock}.`);
                 else add('unstake', 'Unstake', formatUnits(amount) + ' UNIT0', 'unstake', [integer(amount)]);
             } else if (p.id === 'swop') {
-                const amount = units(data[user + '_SWOP_amount'] || 0);
+                const amount = units(data[user + '_SWOP_amount'] || 0); recordLocked(amount);
                 const accrued = await evaluate(`claimCalc(${quoted})`);
                 const reward = Long.fromString(units(await evaluate(`getUserAvailableForClaim(${quoted})`))).add(Long.fromString(units(accrued._2))).toString();
                 if (reward !== '0') add('claim', 'Claim rewards', formatUnits(reward) + ' SWOP', 'claimAndWithdrawSWOP');
@@ -122,7 +134,7 @@ export async function inspectProtocols(user: string, height: number, req: Reques
             } else if (p.id === 'wx') {
                 const record = data['%s%s__lock__' + user];
                 if (!record) continue;
-                const lock = wxLock(record, height);
+                const lock = wxLock(record, height); recordLocked(lock.amount);
                 if (lock.amount === '0') continue;
                 if (lock.ready) add('unlock', 'Unlock', formatUnits(lock.amount) + ' WX', 'unlock', [string(user)]);
                 else notes.push(`${p.name}: ${formatUnits(lock.amount)} WX unlocks at block ${lock.unlockHeight}.`);
@@ -131,7 +143,7 @@ export async function inspectProtocols(user: string, height: number, req: Reques
                 if (typeof reward._2 !== 'string') throw new Error('Unrecognized staking rewards.');
                 const rewards = reward._2 ? reward._2.split('_').map((s: string) => s.split(':')) : [];
                 if (rewards.some((r: string[]) => units(r[1]) !== '0')) add('claim', 'Claim rewards', 'Returns accrued rewards; refresh again after unstaking', 'claimRewards');
-                const amount = units(data['%s%s%s__paramByUser__' + user + '__amount'] || 0);
+                const amount = units(data['%s%s%s__paramByUser__' + user + '__amount'] || 0); recordLocked(amount);
                 if (amount === '0') continue;
                 if (p.id === 'nsbt') {
                     const gov = await evaluate('govContract');
@@ -154,20 +166,21 @@ export async function inspectProtocols(user: string, height: number, req: Reques
             } else if (p.id === 'l2mp') {
                 if (await evaluate('isForceStop') || await evaluate('isForceOutStop')) {notes.push('L2MP withdrawals are paused.'); continue;}
                 const state = await evaluate(`getUserToClaimBalance(${quoted})`);
+                recordLocked(Long.fromString(units(state._1)).add(Long.fromString(units(state._2))).toString());
                 if (units(state._1) !== '0') add('claim', 'Claim unlocked', formatUnits(state._1) + ' L2MP', 'claimAll');
                 if (units(state._2) !== '0') notes.push('L2MP: ' + formatUnits(state._2) + ' pending; refresh after block ' + await evaluate('nextPeriodHeight'));
                 for (const e of own) {
                     const match = new RegExp(`^%s%s__([1-9A-HJ-NP-Za-km-z]{35})__${user}$`).exec(e.key);
                     if (!match || !validAddress(match[1])) continue;
                     const lease = await evaluate(`getUserLeasingData("${match[1]}", ${quoted})`);
-                    const amount = units(lease._2);
+                    const amount = units(lease._2); recordLocked(amount);
                     if (amount !== '0') add('exit:' + match[1], 'Cancel protocol lease', `${formatUnits(amount)} L2MP · starts withdrawal cooldown`, 'cancelLease', [string(match[1]), integer(amount)]);
                 }
                 notes.push('L2MP → UNIT0 conversion is a separate token-burning operation and is not included in unstaking.');
             } else if (p.id === 'pluto') {
                 const shares = units(data[user + '_sPluto'] || 0);
                 if (shares !== '0') {
-                    const amount = units(await evaluate(`calculateStakedAmount(${quoted})`));
+                    const amount = units(await evaluate(`calculateStakedAmount(${quoted})`)); recordLocked(amount);
                     if (amount !== '0') add('unstake', 'Unstake', formatUnits(amount) + ' PLUTO · rounding may leave stake-share dust; refresh afterwards', 'unstake', [integer(amount)]);
                     else notes.push('PLUTO stake is below one transferable unit.');
                 }
@@ -175,6 +188,7 @@ export async function inspectProtocols(user: string, height: number, req: Reques
             } else if (p.id === 'vires') {
                 const position = await evaluate(`userViresData(${quoted})`);
                 const available = units(position._3), locked = units(position._2);
+                recordLocked(Long.fromString(available).add(Long.fromString(locked)).toString());
                 if (available !== '0' && await evaluate('opAllowed("withdraw_unlocked_vires")')) add('withdraw', 'Withdraw unlocked', formatUnits(available) + ' VIRES', 'withdrawUnlockedFor', [string(user)]);
                 if (locked !== '0') notes.push(`${p.name}: ${formatUnits(locked)} VIRES still locked; unlocks follow the contract's decay schedule.`);
                 const profit = await evaluate(`userProfitData(${quoted})`);
@@ -192,5 +206,5 @@ export async function inspectProtocols(user: string, height: number, req: Reques
             notes.push(p.name + ': ' + String(e.message).split(', log =')[0].slice(0, 500));
         }
     }
-    return {actions, notes, detected};
+    return {actions, notes, detected, locked: lockedBalances};
 }

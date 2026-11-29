@@ -124,7 +124,7 @@ also the registry's latest `@waves/ledger` release when checked on 2026-11-28.
 Use desktop Chrome/Edge on HTTPS or localhost with the Waves app open. Physical
 Ledger discovery/signing remains a required manual acceptance check.
 
-1. Connect Ledger and choose an inclusive index range. Empty gaps do not stop the
+1. Index Ledger addresses first (default indices 0–49), then scan without requiring the device to remain connected. Indexed public addresses remain in this session and can be rescanned or exported. Empty gaps do not stop the
    scan. Repeat for other ranges and separately for other Ledger passphrases or
    devices. There is no finite scan that proves every possible derived address
    has been found. A public watch address can be inspected without a device.
@@ -153,6 +153,7 @@ Ledger discovery/signing remains a required manual acceptance check.
 | WAVES | Cancel native outgoing leases; contract leases need their own adapter |
 | PWR | Mother rewards, Mother/child exit, pre-start undoCommit, matured withdrawal claims |
 | PUZZLE | Classic staking withdrawal/rewards, respecting global and address caps |
+| Puzzle / Arkimals AMMs | Discover wallet and staked LP from the live catalog, Arkimals oracle, token issuers and historical/indexed contracts; reviewed scripts enable unstake/claim followed by LP redemption. Arkimals CF AMM uses its router; paused, closed and incident-restricted pools remain visible |
 | AXLY / PETE | Token exits and reward claims; PETE NFT exits |
 | UNIT0 | Exit after unlock height and configuration checks |
 | SWOP | Reward claim and available stake exit; voting/launchpad locks remain visible |
@@ -163,7 +164,7 @@ Ledger discovery/signing remains a required manual acceptance check.
 | PLUTO | Staked-token exit; rounding dust and disabled onboarding exits are flagged |
 | VIRES | Unlocked VIRES and dividend claim through the reviewed router, without relocking |
 
-**This is not universal protocol coverage.** Lending collateral/debt, liquidity
+**This is not universal protocol coverage.** Lending collateral/debt, other liquidity
 pools, SWOP vote removal, L2MP→UNIT0 conversion and protocols without an adapter
 still need separate handling. Indexer balances are hints, never transaction
 amounts. All unresolved notices remain visible; the tool never labels an account
@@ -177,7 +178,7 @@ NFT pagination are bounded and report truncation. Request failures report missin
 coverage instead of zero balances. Monetary transaction values use exact signed
 64-bit strings, and unsafe JSON numbers are rejected. Quotes are bound to their
 input/output assets, amount and route parameters. Reviewed third-party contract
-fingerprints in `src/sweep/protocols.ts` block preparation/signing after a script
+fingerprints in `src/sweep/protocols.ts` and `src/sweep/amm-registry.json` block preparation/signing after a script
 upgrade; the PWR adapter follows the live DAO config described above.
 
 Contract semantics were reviewed from deployed scriptInfo/decompile and read-only
@@ -191,3 +192,44 @@ Validation: `npm run test:sweep`, `npm run test:dao`, `npm run test:ledger`,
 Manual acceptance still required: connect a current Ledger/Waves app, confirm two
 account indices, sign a chosen small withdrawal/transfer, publish it, verify its
 confirmation, and refresh. Do not use test fixtures as funded wallets.
+
+### Scan reliability and discovery sources
+
+Public addresses are read before network inspection so Ledger auto-lock cannot
+interrupt the network phase. Individual account failures retain earlier results
+and allow later accounts to be inspected. Balances appear before expensive history
+and protocol scans; **Refresh token balances** skips those scans. Confirmation
+checks refresh token balances after an on-chain transaction; full account refresh
+updates NFT inventory and dependent withdrawal actions. Inventory stays in memory;
+export before reloading. No signed transaction is retried automatically.
+
+An InvalidSequence/InvalidChannel/InvalidTag USB framing error closes the broken
+Ledger transport. Unplug/reconnect the device, unlock it, open Waves, and use
+**Reconnect Ledger**. Errors are shown beside signing controls as well as at the
+top. This recovery is unit-tested; physical-device confirmation is still required.
+
+**Hide assets without a swap quote** checks all fungible balances, prioritizing indexed value, and sorts
+successful quotes by proceeds. Only an explicit no-route result (and NFTs) is
+hidden. Network failures, unchecked assets and the selected output token stay
+visible. Swap preparation obtains a fresh quote; indexer valuations are not quotes.
+
+Wscan's public `main.js?v=350` obtains its portfolio from
+`https://wscan.io/api.php?endpoint=transactions&address=ADDRESS`. Its frontend uses
+`balances[].amount`, `balances[].leased`, synthetic lending-share metadata and
+`claimable[].claimable_amounts`; calculations occur server-side. We have not
+reviewed its unpublished backend implementation or established universal coverage.
+The sweep keeps these discovery records alongside independently read contract
+positions, including indexed holdings that have no withdrawal adapter. No
+indexer amount is used to construct a transaction. Indexer-only token candidates
+are checked against node balances before entering the transferable list.
+
+The live 2026-11-29 read-only check of the screenshot's sender found five staked
+Puzzle pools and a wallet LP balance; Wscan omitted those staked LPs. Therefore
+both sources are retained, without discrepancy flags or a claim of completeness.
+The catalog snapshot is a fallback, not a static allowlist of discoverable pools.
+During a range scan, each pool's LP data is fetched for up to 50 accounts together;
+preparation and signing always re-read current state and contract fingerprints.
+Pool semantics were reviewed from deployed decompilations on 2026-11-29, including
+the Arkimals router's `(pool, amount)` argument order and the native pool's 10%
+incident safeguard. The safeguard compares the whole stake and cannot be bypassed
+by preparing smaller withdrawals.

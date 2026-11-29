@@ -19,12 +19,18 @@ export function ledgerUnavailableReason(): string | undefined {
 }
 
 export function ledgerError(error: any): string {
+    if (isLedgerFramingError(error)) return 'Ledger USB connection lost packet synchronization (Invalid sequence/channel/tag). Unplug Ledger, close Ledger Live and other wallet tabs using it, reconnect, unlock it and open Waves, then click Reconnect Ledger. No transaction was published.';
     const status = error && (error.statusCode || error.status);
     if (status === 0x5515) return 'Ledger is locked. Unlock it with your PIN on the device, open the Waves app, then reconnect.';
     if (status === 0x6985 || status === 0x9100) return 'Signing was rejected on Ledger. Your transaction was not changed.';
     if (status === 0x6986 || status === 0x6e00 || status === 0x6d00) return 'Unlock Ledger and open the Waves app, then reconnect.';
     if (status === 0x9104 || status === 0x9102) return 'The Ledger Waves app does not support this transaction type or version. Check for an app update.';
     return error && error.message ? error.message : 'Ledger could not sign. Unlock the device, open Waves, and close other applications using Ledger.';
+}
+
+function isLedgerFramingError(error: any): boolean {
+    return !!error && (['InvalidSequence', 'InvalidChannel', 'InvalidTag'].includes(error.id)
+        || /^Invalid (sequence|channel|tag)$/i.test(error.message || ''));
 }
 
 const ADDRESS_PAGE_SIZE = 10;
@@ -153,7 +159,12 @@ export class LedgerConnection {
     }
 
     private async readAccount(index: number, chainId: number, verify: boolean): Promise<LedgerAccount> {
-        const user = await this.waves!.getWalletPublicKey(this.path(index), verify);
+        let user;
+        try {user = await this.waves!.getWalletPublicKey(this.path(index), verify);}
+        catch (error) {
+            if (isLedgerFramingError(error)) await this.disconnect();
+            throw error;
+        }
         if (user.address !== libs.crypto.address({publicKey: user.publicKey}, chainId)) {
             throw new Error('Ledger returned an address for a different network.');
         }
@@ -193,6 +204,11 @@ export class LedgerConnection {
             return await signLedgerTransaction(tx, account, chainId, proofIndex,
                 data => waves.signTransaction(this.path(account.index), {...data, dataBuffer: Buffer.from(data.dataBuffer)}),
                 decimals, cancelled);
+        } catch (error) {
+            // A framing failure leaves unread USB packets. Never reuse that session
+            // or silently retry a signing request; the user reconnects explicitly.
+            if (isLedgerFramingError(error)) await this.disconnect();
+            throw error;
         } finally {
             this.busy = false;
         }

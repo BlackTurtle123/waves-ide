@@ -3,18 +3,24 @@ import Long from 'long';
 import {CONFIG, loadSnapshot, nodeRequest, NODE_URL, operationBlock, Position, validAddress} from '../dao/data';
 import {LedgerAccount} from '../utils/ledger.transaction';
 import {inspectProtocols, verifyProtocol} from './protocols';
+import {LockedBalance} from './reconcile';
+import {AmmPosition, inspectAmm, ScriptCheck, verifyAmmScripts} from './amm';
 
 export const PUZZLE_API = 'https://swapapi.puzzleswap.org';
+export class NoPuzzleRoute extends Error {
+    constructor(message: string) {super(message); Object.setPrototypeOf(this, NoPuzzleRoute.prototype);}
+}
 export const PUZZLE_AGGREGATOR = '3PGFHzVGT4NTigwCKP1NcwoXkodVZwvBuuU';
 export const PUZZLE_STAKING = '3PFTbywqxtFfukX3HyT881g4iW5K4QL3FAS';
 export type Request = (path: string, body?: any) => Promise<any>;
-export interface Asset {id: string; name: string; decimals: number; balance: string; nft?: boolean;}
-export interface ExitAction {id: string; title: string; detail: string; tx: any;}
+export interface Asset {id: string; name: string; decimals: number; balance: string; nft?: boolean; issuer?: string;}
+export interface ExitAction {id: string; title: string; detail: string; tx: any; checks?: ScriptCheck[];}
 export interface AccountReport {
     account: Pick<LedgerAccount, 'address' | 'publicKey'> & {index?: number};
     used: boolean; height: number; available: string; assets: Asset[]; actions: ExitAction[];
-    positions: Position[]; issues: string[]; protocols: string[]; indexed: any[];
-    script: string | null; scannedAt: number;
+    positions: Position[]; ammPositions: AmmPosition[]; issues: string[]; protocols: string[]; indexed: any[];
+    locked: LockedBalance[]; indexedBalances: any[]; indexCheckedAt?: number;
+    script: string | null; scannedAt: number; balancesAt?: number; scanStatus?: string;
 }
 export interface Quote {
     assetIn: string; assetOut: string; amountIn: string; expectedOut: string; minOut: string;
@@ -69,6 +75,8 @@ export async function json(url: string, signal?: AbortSignal, body?: any): Promi
         }, ...(body === undefined ? {} : {method: 'POST', body: wireJson(body)})});
         const data = await response.json();
         if (!response.ok) throw new Error(`Request failed (${response.status}) at ${new URL(url).hostname}: ` + String(data.message || 'service unavailable').split(', log =')[0].slice(0, 300));
+        if (url.startsWith(PUZZLE_API + '/aggregator/calc?') && data.error && /^Routes not found(?:,|$)/.test(data.error)
+            && Array.isArray(data.routes) && !data.routes.length && String(data.cleanOut) === '0') throw new NoPuzzleRoute('No executable Puzzle route for this amount.');
         if (data.error) throw new Error(String(data.message || data.error).split(', log =')[0].slice(0, 500));
         return data;
     } catch (e) {
@@ -119,27 +127,52 @@ export function puzzleUnstakeLimit(data: any, address: string, height: number): 
     return limit.toString();
 }
 
+// This path deliberately excludes history and protocol APIs. A slow indexer
+// must never prevent newly received fungible assets from reaching the UI.
+export async function refreshTokenBalances(report: AccountReport, req: Request = request()): Promise<AccountReport> {
+    const address = report.account.address;
+    const [block, balance, assets] = await Promise.all([
+        req('/blocks/headers/last'), req('/addresses/balance/details/' + address), req('/assets/balance/' + address)
+    ]);
+    if (!validAddress(block.generator)) throw new Error('Node is not on Waves mainnet.');
+    const updated: Asset[] = [{id: 'WAVES', name: 'WAVES', decimals: 8, balance: units(balance.regular)}];
+    const issues = report.issues.filter(i => !i.startsWith('Token metadata:'));
+    const balances = list(assets.balances); let cursor = 0;
+    const worker = async () => {
+        while (cursor < balances.length) {
+            const b = balances[cursor++];
+            if (units(b.balance) === '0') continue;
+            try {
+                const details = b.issueTransaction || await req('/assets/details/' + b.assetId);
+                if (!Number.isInteger(details.decimals) || details.decimals < 0 || details.decimals > 8) throw new Error('Invalid decimals');
+                updated.push({id: b.assetId, name: details.name || b.assetId, decimals: details.decimals, balance: units(b.balance), issuer: details.issuer || details.sender});
+            } catch (e) {issues.push('Token metadata: ' + b.assetId + ' could not be displayed: ' + e.message);}
+        }
+    };
+    await Promise.all([worker(), worker(), worker(), worker()]);
+    // The node's fungible balance endpoint omits NFTs. Retain their last full
+    // scan inventory until the separate NFT scan completes.
+    report.assets.filter(a => a.nft && !updated.some(b => b.id === a.id)).forEach(a => updated.push(a));
+    return {...report, assets: updated, available: units(balance.available), height: Number(block.height), issues,
+        used: report.used || updated.some(a => a.balance !== '0'), balancesAt: Date.now()};
+}
+
 export async function inspectAccount(account: AccountReport['account'], signal?: AbortSignal,
-    req: Request = request(signal), historyPages = 20): Promise<AccountReport> {
+    req: Request = request(signal), historyPages = 20, onProgress?: (report: AccountReport) => void): Promise<AccountReport> {
     if (!validAddress(account.address)) throw new Error('Enter a Waves mainnet address.');
     if (account.publicKey && libs.crypto.address({publicKey: account.publicKey}, 87) !== account.address) throw new Error('Public key does not match the account.');
     const report: AccountReport = {account: {...account}, used: false, height: 0, available: '0', assets: [],
-        actions: [], positions: [], issues: [], protocols: [], indexed: [], script: null, scannedAt: Date.now()};
-    const [block, balance, assets, script] = await Promise.all([
-        req('/blocks/headers/last'), req('/addresses/balance/details/' + account.address),
-        req('/assets/balance/' + account.address), req('/addresses/scriptInfo/' + account.address)
-    ]);
-    if (!validAddress(block.generator)) throw new Error('Node is not on Waves mainnet.');
-    report.height = Number(block.height); report.available = units(balance.available); report.script = script.script || null;
-    report.assets.push({id: 'WAVES', name: 'WAVES', decimals: 8, balance: units(balance.regular)});
-    for (const b of list(assets.balances)) {
-        if (units(b.balance) === '0') continue;
-        const details = b.issueTransaction || await req('/assets/details/' + b.assetId);
-        report.assets.push({id: b.assetId, name: details.name || b.assetId, decimals: details.decimals, balance: units(b.balance)});
-    }
+        actions: [], positions: [], ammPositions: [], issues: [], protocols: [], indexed: [], locked: [], indexedBalances: [], script: null, scannedAt: Date.now()};
+    Object.assign(report, await refreshTokenBalances(report, req));
+    const emit = () => {if (onProgress) onProgress({...report, account: {...report.account}, assets: report.assets.slice(),
+        actions: report.actions.slice(), positions: report.positions.slice(), ammPositions: report.ammPositions.slice(),
+        locked: report.locked.slice(), issues: report.issues.slice(), protocols: report.protocols.slice(), indexed: report.indexed.slice()});};
     const attempt = async (label: string, work: () => Promise<void>) => {
+        report.scanStatus = 'Scanning ' + label + '…'; emit();
         try {await work();} catch (error) {if (signal && signal.aborted) throw error; report.issues.push(label + ': ' + error.message);}
+        emit();
     };
+    await attempt('Account script', async () => {report.script = (await req('/addresses/scriptInfo/' + account.address)).script || null;});
     await attempt('NFT inventory', async () => {
         let after = ''; const seen = new Set<string>();
         for (let page = 0; page < 100; page++) {
@@ -158,6 +191,8 @@ export async function inspectAccount(account: AccountReport['account'], signal?:
     });
     await attempt('Active leases', async () => {
         const leases = list(await req('/leasing/active/' + account.address));
+        const leased = leases.filter(l => l.sender === account.address).reduce((sum, l) => sum.add(Long.fromString(units(l.amount))), Long.ZERO).toString();
+        if (leased !== '0') report.locked.push({assetId: 'WAVES', name: 'WAVES leases', amount: leased, decimals: 8, protocol: 'native leasing'});
         for (const l of leases) {
             // Leases created by a contract must be cancelled through that contract.
             if (l.sender !== account.address || l.originTransactionId && l.originTransactionId !== (l.id || l.leaseId)) {
@@ -187,9 +222,19 @@ export async function inspectAccount(account: AccountReport['account'], signal?:
     await attempt('Wscan portfolio', async () => {
         const index = await json('https://wscan.io/api.php?endpoint=transactions&address=' + account.address, signal);
         if (index.address !== account.address) throw new Error('Indexer returned another account.');
-        report.indexed = list(index.claimable || []);
-        for (const b of list(index.balances || [])) if (b.leased > 0 && b.assetId !== 'WAVES') {
-            report.issues.push(`Wscan reports ${b.leased} ${b.assetName || b.assetId} inside protocols; reconcile against the positions below.`);
+        report.indexed = list(index.claimable || []); report.indexedBalances = list(index.balances || []); report.indexCheckedAt = Date.now();
+        // Indexer-only assets get an exact node lookup before entering the
+        // transferable asset list. Synthetic balances remain discovery records.
+        for (const b of report.indexedBalances) {
+            if (Number(b.wassetId) < 0 || b.assetId === 'WAVES' || report.assets.some(a => a.id === b.assetId) || !(Number(b.amount) > Number(b.leased || 0))) continue;
+            try {
+                if (libs.crypto.base58Decode(b.assetId).length !== 32) continue;
+                const balance = units((await req(`/assets/balance/${account.address}/${b.assetId}`)).balance);
+                if (balance === '0') continue;
+                const details = await req('/assets/details/' + b.assetId);
+                if (!Number.isInteger(details.decimals) || details.decimals < 0 || details.decimals > 8) throw new Error('Invalid decimals');
+                report.assets.push({id: b.assetId, name: details.name, decimals: details.decimals, balance, issuer: details.issuer, nft: details.quantity === 1 && details.decimals === 0 && details.reissuable === false});
+            } catch (e) {if (signal && signal.aborted) throw e; report.issues.push('Indexed asset lookup unavailable: ' + b.assetId);}
         }
     });
     await attempt('PWR DAO positions', async () => {
@@ -198,6 +243,8 @@ export async function inspectAccount(account: AccountReport['account'], signal?:
         const config: any = {}; entries.forEach((e: any) => config[e.key] = e.value);
         report.positions = snapshot.positions.filter((p: Position) => p.committed + p.withdrawing + p.pendingCommit > 0);
         report.actions.push(...pwrActions(report.positions, config));
+        const pwrLocked = report.positions.reduce((sum, p) => sum.add(Long.fromString(units(p.committed))).add(Long.fromString(units(p.withdrawing))).add(Long.fromString(units(p.pendingCommit))), Long.ZERO).toString();
+        if (pwrLocked !== '0') report.locked.push({assetId: '2thsACuHmzDMuNezPM32wg9a3BwUzBWDeSKakgz3cw21', name: 'PWR including withdrawal cooldowns', amount: pwrLocked, decimals: 8, protocol: config.contract_staking});
         const advice = await daoReq('/utils/script/evaluate/' + config.contract_voting_rewards, {expr: `adviseUser("${account.address}")`});
         const match = advice.result && advice.result.type === 'String' && /(?:^|, )claimable: (\d+)(?:,|$)/.exec(advice.result.value);
         if (!match) throw new Error('Unrecognized Mother DAO reward response.');
@@ -214,6 +261,7 @@ export async function inspectAccount(account: AccountReport['account'], signal?:
         const stake = entries.find(e => e.key === account.address + '_staked');
         if (stake && units(stake.value) !== '0') {
             await verifyProtocol(PUZZLE_STAKING, req);
+            report.locked.push({assetId: 'HEB8Qaw9xrWpWs8tHsiATYGBWDBtP2S7kcPALrMu43AS', name: 'PUZZLE', amount: units(stake.value), decimals: 8, protocol: PUZZLE_STAKING});
             const data: any = {}; entries.forEach(e => data[e.key] = e.value);
             const available = puzzleUnstakeLimit(data, account.address, report.height);
             if (available !== units(stake.value)) report.issues.push(`PUZZLE staking: ${formatUnits(stake.value)} staked, ${formatUnits(available)} available under current withdrawal caps. Refresh after the limit resets.`);
@@ -221,10 +269,19 @@ export async function inspectAccount(account: AccountReport['account'], signal?:
                 tx: invoke(PUZZLE_STAKING, 'unStake', [{type: 'integer', value: available}])});
         }
     });
-    const other = await inspectProtocols(account.address, report.height, req);
-    report.actions.push(...other.actions); report.issues.push(...other.notes);
-    report.used = report.used || other.detected || report.assets.some(a => a.balance !== '0') || report.actions.length > 0 || report.positions.length > 0 || report.indexed.length > 0 || !!report.script;
+    await attempt('AMM pools', async () => {
+        const candidates = [...report.protocols, ...report.indexed.map(p => p.dapp), ...report.assets.map(a => a.issuer)].filter((a): a is string => !!a && validAddress(a));
+        const amm = await inspectAmm(account.address, report.assets, req, signal, undefined, candidates.map(address => ({address, name: 'Discovered AMM ' + address})));
+        report.ammPositions = amm.positions;
+        amm.positions.filter(p => p.staked !== '0').forEach(p => report.locked.push({assetId: p.lp, name: p.name + ' LP', amount: p.staked, decimals: p.decimals, protocol: p.address})); report.actions.push(...amm.actions); report.issues.push(...amm.notes);
+    });
+    await attempt('Other staking protocols', async () => {
+        const other = await inspectProtocols(account.address, report.height, req);
+        report.actions.push(...other.actions); report.issues.push(...other.notes); report.locked.push(...other.locked); report.used = report.used || other.detected;
+    });
+    report.used = report.used || report.assets.some(a => a.balance !== '0') || report.actions.length > 0 || report.positions.length > 0 || report.ammPositions.length > 0 || report.indexed.length > 0 || !!report.script;
     if (report.script && report.script !== 'base64:BgICCAIAAACM2Hc5') report.issues.push('Custom account script: use the IDE signer after reviewing its authorization rules.');
+    report.scanStatus = undefined; emit();
     return report;
 }
 
@@ -235,25 +292,35 @@ export function validateRange(start: number, end: number): void {
 }
 export async function scanRange(start: number, end: number,
     derive: (start: number) => Promise<LedgerAccount[]>, inspect: (a: LedgerAccount) => Promise<AccountReport>,
-    onResult: (r: AccountReport) => void, cancelled: () => boolean): Promise<void> {
+    onResult: (r: AccountReport) => void, cancelled: () => boolean,
+    onError?: (account: LedgerAccount, error: Error) => void): Promise<void> {
     validateRange(start, end);
-    // Never stop at an empty gap. Only the explicitly selected range is covered.
+    const accounts: LedgerAccount[] = [];
+    // Read all selected public addresses while Ledger is awake. Network scans
+    // can take minutes; they must not require another USB read halfway through.
     for (let page = start; page <= end; page += 10) {
         if (cancelled()) throw new Error('Scan stopped. Completed accounts remain visible.');
-        const accounts = await derive(page);
+        const derived = await derive(page);
         for (let index = page; index <= Math.min(page + 9, end); index++) {
-            const matches = accounts.filter(a => a.index === index);
+            const matches = derived.filter(a => a.index === index);
             if (matches.length !== 1) throw new Error('Ledger did not return exactly one account for index ' + index + '; the scan is incomplete.');
-            const a = matches[0];
-            if (cancelled()) throw new Error('Scan stopped. Completed accounts remain visible.');
-            onResult(await inspect(a));
+            accounts.push(matches[0]);
+        }
+    }
+    for (const account of accounts) {
+        if (cancelled()) throw new Error('Scan stopped. Completed accounts remain visible.');
+        try {onResult(await inspect(account));}
+        catch (error) {
+            if (cancelled() || !onError) throw error;
+            onError(account, error);
         }
     }
 }
 
-export async function prepare(account: AccountReport['account'], template: any, req: Request = request()): Promise<any> {
+export async function prepare(account: AccountReport['account'], template: any, req: Request = request(), checks: ScriptCheck[] = []): Promise<any> {
     if (!account.publicKey || libs.crypto.address({publicKey: account.publicKey}, 87) !== account.address) throw new Error('A verified public key is needed to prepare this transaction.');
     if (template.dApp) await verifyProtocol(template.dApp, req);
+    await verifyAmmScripts(checks, req);
     const time = await req('/utils/time');
     const tx = {...template, chainId: 87, senderPublicKey: account.publicKey, timestamp: Number(time.NTP), fee: 500000, feeAssetId: null, proofs: []};
     const fee = await req('/transactions/calculateFee', tx);
@@ -286,7 +353,8 @@ export async function getQuote(assetIn: string, assetOut: string, amountIn: stri
     units(amountIn); if (amountIn === '0') throw new Error('Nothing to sell.');
     const q = await json(`${PUZZLE_API}/aggregator/calc?token0=${encodeURIComponent(assetIn)}&token1=${encodeURIComponent(assetOut)}&amountIn=${amountIn}`, signal);
     const expectedOut = units(q.cleanOut);
-    if (expectedOut === '0' || typeof q.parameters !== 'string' || !q.parameters || !Array.isArray(q.routes) || !q.routes.length) throw new Error('No executable Puzzle route for this amount.');
+    if (expectedOut === '0' && Array.isArray(q.routes) && !q.routes.length) throw new NoPuzzleRoute('No executable Puzzle route for this amount.');
+    if (expectedOut === '0' || typeof q.parameters !== 'string' || !q.parameters || !Array.isArray(q.routes) || !q.routes.length) throw new Error('Puzzle returned an invalid route.');
     validateQuoteRoutes(q, assetIn, assetOut, amountIn);
     if (!Number.isFinite(q.priceImpact) || q.priceImpact < 0) throw new Error('Puzzle did not provide a valid price impact.');
     // Divide first; multiplication of a signed-64-bit token amount can overflow.

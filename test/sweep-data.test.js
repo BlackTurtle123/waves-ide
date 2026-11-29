@@ -137,3 +137,43 @@ test('node wire JSON preserves int64 values as number tokens while retaining str
     assert.equal(wireJson({expr:'123'}),'{' + '"expr":"123"}');
     assert.throws(()=>wireJson({type:4,amount:9223372036854775807}));
 });
+
+test('all Ledger derivations precede network work, and an account timeout does not discard other results', async () => {
+    const events=[],found=[],failed=[];
+    await scanRange(0,11,async start=>{events.push('derive:'+start);return Array.from({length:10},(_,n)=>({...account,index:start+n}));},
+      async a=>{events.push('inspect:'+a.index);if(a.index===3)throw Error('Request timed out');return {account:a};},
+      r=>found.push(r.account.index),()=>false,(a,e)=>failed.push([a.index,e.message]));
+    assert.deepEqual(events.slice(0,3),['derive:0','derive:10','inspect:0']);
+    assert.equal(found.length,11);assert.equal(found.at(-1),11);assert.deepEqual(failed,[[3,'Request timed out']]);
+});
+
+test('fast token refresh reveals newly unstaked assets without querying protocol services and retains NFT inventory', async () => {
+    const {refreshTokenBalances}=require('../src/sweep/data');const paths=[];
+    const report={account,assets:[{id:'old',name:'Old',decimals:8,balance:'3'},{id:'nft',name:'NFT',decimals:0,balance:'1',nft:true}],issues:[],used:true};
+    const fresh=await refreshTokenBalances(report,async path=>{
+        paths.push(path);
+        if(path==='/blocks/headers/last')return {generator:address,height:200};
+        if(path.startsWith('/addresses/balance/'))return {regular:'1000000',available:'900000'};
+        if(path.startsWith('/assets/balance/'))return {balances:[{assetId:publicKey,balance:'9223372036854775807',issueTransaction:{name:'Unstaked',decimals:8}}]};
+        throw Error('Unexpected expensive scan: '+path);
+    });
+    assert.equal(paths.length,3);assert.equal(fresh.assets.find(a=>a.id===publicKey).balance,'9223372036854775807');
+    assert.equal(fresh.assets.some(a=>a.id==='old'),false);assert.equal(fresh.assets.find(a=>a.nft).id,'nft');
+    assert.equal(fresh.available,'900000');assert.equal(fresh.height,200);assert(fresh.balancesAt>0);
+    assert.equal(report.assets.length,2);
+});
+
+test('balances are published before a stalled NFT/protocol scan and survive its cancellation',async()=>{
+ const {inspectAccount}=require('../src/sweep/data');const controller=new AbortController(),snapshots=[];
+ const req=async path=>{
+  if(path==='/blocks/headers/last')return {generator:address,height:100};
+  if(path.startsWith('/addresses/balance/'))return {available:'500000',regular:'500000'};
+  if(path.startsWith('/assets/balance/'))return {balances:[{assetId:publicKey,balance:'123',issueTransaction:{name:'New unstaked token',decimals:8}}]};
+  if(path.startsWith('/addresses/scriptInfo/'))return {script:null};
+  if(path.startsWith('/assets/nft/')){assert(snapshots.length>0);controller.abort();throw Error('stalled scan stopped');}
+  throw Error(path);
+ };
+ await assert.rejects(inspectAccount(account,controller.signal,req,20,r=>snapshots.push(r)),/stopped/);
+ assert.equal(snapshots[0].assets.find(a=>a.id===publicKey).balance,'123');
+ assert.equal(snapshots[0].used,true);
+});

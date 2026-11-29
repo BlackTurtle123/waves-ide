@@ -1,0 +1,161 @@
+{
+  "reviewedAt": "2026-11-29",
+  "router": {
+    "address": "3P4me2DmXjXs15zkcUGKrG4KdyFxQbLxNZu",
+    "hash": "CNBqnGZLEX6okXnQ2h7Kq3CgQN1HPcPvQmDagw71vujg"
+  },
+  "rules": [
+    {
+      "hash": "C6RicgQxYHTz82BgMkaH776xttSvJHQpyiqbMvGUTFV5",
+      "sample": "3PKJaeFTPGmiYdDpZwHb7Bn5TbWe8RfP32g",
+      "pause": true,
+      "restricted": false,
+      "router": false,
+      "closed": false
+    },
+    {
+      "hash": "4L1axKKpvQVZHUrqQNTQUmWgGJNAUFmMxLQbUJV3NENz",
+      "sample": "3P48ZN6yghcoQaHPtLM9V2hFc5cd4ARd1hc",
+      "pause": true,
+      "restricted": false,
+      "router": false,
+      "closed": false
+    },
+    {
+      "hash": "6Gcd9fc2D5gNPVBNfsnc8xSgDxycEQgiGsQAwmZhuBqa",
+      "sample": "3P9EydokbUM5XFrHgEUT9bNVgfF7fGmtxLk",
+      "pause": false,
+      "restricted": false,
+      "router": false,
+      "closed": false
+    },
+    {
+      "hash": "Eqw8p9iMtueH4ZuYtNbtUdwGE8JGBkuPAFUJMgv7izKb",
+      "sample": "3PKYPKJPHZENAAwH9e7TF5edDgukNxxBt3M",
+      "pause": false,
+      "restricted": false,
+      "router": false,
+      "closed": false
+    },
+    {
+      "hash": "GfKY9CgHMnhbRjaCaebghSpB93XsHwgTMtJWkajrqkNS",
+      "sample": "3PAZsTidSJHjo1xxqY9t3Rvuk144u3EHQXQ",
+      "pause": false,
+      "restricted": true,
+      "router": false,
+      "closed": false
+    },
+    {
+      "hash": "74zspgYhngxa7qZ4ruKZPmvSQ1X1fX8vBykjMLtcwB3w",
+      "sample": "3P37uv8V2CMNMtKtwRRNnYPjNqPdGGszytW",
+      "pause": true,
+      "restricted": false,
+      "router": false,
+      "closed": false
+    },
+    {
+      "hash": "4jMqxKg6MiPHxTeu58oiWquarQu3CpzivjqGQjUVJr1R",
+      "sample": "3PLU2okk1GVdoGW7CGbtCwRqFmHfLhsQimc",
+      "pause": true,
+      "restricted": false,
+      "router": false,
+      "closed": false
+    },
+    {
+      "hash": "59uTeiuWMDWZqgMQSjB8BnDLnVAsYVu1wedGzCHokSEG",
+      "sample": "3PCq2VqxGMmEyB8gLoUi8KuV9tYSD3VMC74",
+      "pause": true,
+      "restricted": false,
+      "router": false,
+      "closed": false
+    },
+    {
+      "hash": "HDznSzyRtHWmm6cjWttjD8wSK7ovPQZYhrrdjvx535J3",
+      "sample": "3P3zkxHhAzRzV9PBLB14JXG4ZEEPv4LtDyQ",
+      "pause": false,
+      "restricted": false,
+      "router": false,
+      "closed": false
+    },
+    {
+      "hash": "89jszeXSW7zAQuswrjrFxhzKCaFzMZ4wnx8bX2GXcKXG",
+      "sample": "3PEStCRPQuW3phthTtQ5upGeb4WZ47kssyM",
+      "pause": false,
+      "restricted": false,
+      "router": false,
+      "closed": false
+    },
+    {
+      "hash": "Dy8LYe6JmpTjHthaTeVRzhUxJ5vhJrTU3EWdVvJ8e65",
+      "sample": "3PDrYPF6izza2sXWffzTPF7e2Fcir2CMpki",
+      "pause": false,
+      "restricted": false,
+      "router": false,
+      "closed": false
+    },
+    {
+      "hash": "9ydGh5FWfuQpFXpGRbrhvDjXP65Ut4KjFeGbrr1Qdk91",
+      "sample": "3PPRHHF9JKvDLkAc3aHD3Kd5tRZp1CoqAJa",
+      "pause": false,
+      "restricted": false,
+      "router": false,
+      "closed": false
+    },
+    {
+      "hash": "4uS1NXXxY5mKkHpBZByhuaZ4HTEANESpWgbmHjk1vVvo",
+      "sample": "3PMHkdVCzeLAYuCh92FPtusuxdLk5xMB51y",
+      "pause": false,
+      "restricted": false,
+      "router": false,
+      "closed": false
+    },
+    {
+      "hash": "8MQYxUU2saSWYAe3CTrTjY3YSkgsSqWtpTgWK8JkWqzN",
+      "sample": "3P2X11csuh91CgVMfZiXqgave1AnLBu4XFZ",
+      "pause": false,
+      "restricted": false,
+      "router": false,
+      "closed": true
+    },
+    {
+      "hash": "9P4tArq9akmyVDEGWGn1nsMmf1yPJ3cQp8Ld9EZdHUJ1",
+      "sample": "3PPZm9NxGcjfNAyop8sYnKFpLgMzZgqyXSY",
+      "pause": true,
+      "restricted": false,
+      "router": false,
+      "closed": false
+    },
+    {
+      "hash": "ELmJ7kEixThuQyFAFDYoD6jXxyWd6qaW5qg65TdCmxrd",
+      "sample": "3P2A54fWwUktfGVDpNdGaDPdgGbfA3LR1aV",
+      "pause": false,
+      "restricted": false,
+      "router": true,
+      "closed": false
+    },
+    {
+      "hash": "CweB4dP3nzQCSjZQrf4V2SYaAQskU71msj5GkbE74wy8",
+      "sample": "3PAriz2vgLV23Dajt4EaxNao6GwHtuoysJy",
+      "pause": false,
+      "restricted": false,
+      "router": false,
+      "closed": true
+    },
+    {
+      "hash": "2ZB9eQdFmR8ttmMRu2axxeRRbMweVpjdT6fodeFtMXLY",
+      "sample": "3P5avAA8X58TqMNub49SERYyvh8QTF6jGiC",
+      "pause": false,
+      "restricted": false,
+      "router": false,
+      "closed": true
+    },
+    {
+      "hash": "Ckw9drpPf4qwCMjXDxituYEkgUpZuW3XVWAcnzsWJzsa",
+      "sample": "3PLtm3M32zQvBYTaSfs9mWqovu6KQv26SX5",
+      "pause": false,
+      "restricted": false,
+      "router": false,
+      "closed": true
+    }
+  ]
+}
