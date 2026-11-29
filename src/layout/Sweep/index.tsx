@@ -2,14 +2,14 @@ import React, {useEffect, useRef, useState} from 'react';
 import {Link} from 'react-router-dom';
 import {ledgerConnection, ledgerError, ledgerUnavailableReason} from '../../utils/ledger';
 import {AccountReport, Asset, ExitAction, Quote, formatUnits, getQuote, inspectAccount, json, minus, prepare,
-    prepareTransfer, quoteTemplate, request, refreshTokenBalances, scanRange, units} from '../../sweep/data';
+    prepareTransfer, quoteTemplate, request, refreshExitAction, refreshTokenBalances, scanRange, units} from '../../sweep/data';
 import styles from './styles.less';
 import {verifyProtocol} from '../../sweep/protocols';
 import {checkAssetQuotes, QuoteCheck, visibleForQuoteFilter} from '../../sweep/quotes';
 import Long from 'long';
 import {LedgerAccount} from '../../utils/ledger.transaction';
 import {discoveredIndexedPositions} from '../../sweep/reconcile';
-import {ScriptCheck, verifyAmmScripts, ammScanRequest, inspectAmm} from '../../sweep/amm';
+import {ScriptCheck, verifyAmmScripts, ammScanRequest} from '../../sweep/amm';
 
 const explorer = (value: string) => 'https://w8.io/' + value;
 function Address({value}: {value: string}) {return <a className={styles.address} href={explorer(value)} target="_blank" rel="noopener noreferrer">{value}</a>;}
@@ -97,6 +97,24 @@ export default function Sweep() {
         });
     });
     const scanIndexed = () => run(signal => scanAccounts(signal, index => Promise.resolve(indexedAccounts.filter(a => a.index >= index && a.index < index + 10))));
+    const retryFailed = () => run(async signal => {
+        const failed = scanErrors.slice();
+        const req = ammScanRequest(failed.map(a => a.address), request(signal));
+        for (const failure of failed) {
+            if (signal.aborted) break;
+            const account = indexedAccounts.find(a => a.index === failure.index && a.address === failure.address);
+            if (!account) continue;
+            setStatus(`Retrying Ledger index ${account.index}. Ledger can be disconnected.`);
+            try {
+                storeReport(await inspectAccount(account, signal, req, historyPages, storeReport));
+                setScanErrors(old => old.filter(e => e.address !== account.address));
+            } catch (e) {
+                if (signal.aborted) throw e;
+                setScanErrors(old => old.map(f => f.address === account.address ? {...f, message: e.message} : f));
+            }
+        }
+        setRange('Retry finished. Any remaining failed accounts are listed below.');
+    });
     const indexedRangeReady = indexedAccounts.filter(a => a.index >= start && a.index <= end).length === end - start + 1;
     const reconnectLedger = () => run(async () => {
         setStatus('Reconnect Ledger, unlock it and open Waves, then choose the device.');
@@ -113,18 +131,8 @@ export default function Sweep() {
     const exit = (report: AccountReport, action: ExitAction) => run(async signal => {
         setStatus('Rechecking the position before preparing…'); setReview(undefined);
         const req = request(signal);
-        let fresh: AccountReport;
-        if (action.id.startsWith('amm:') && action.checks && action.checks.length) {
-            fresh = await refreshTokenBalances(report, req);
-            const address = action.checks[0].address;
-            const prior = report.ammPositions.find(p => p.address === address);
-            const amm = await inspectAmm(report.account.address, fresh.assets, req, signal, [{address, name: prior ? prior.name : address}]);
-            fresh = {...fresh, actions: [...fresh.actions.filter(a => !a.id.startsWith('amm:' + address + ':')), ...amm.actions],
-                ammPositions: [...fresh.ammPositions.filter(p => p.address !== address), ...amm.positions], issues: [...fresh.issues, ...amm.notes]};
-        } else fresh = await inspectAccount(report.account, signal, req, historyPages, storeReport);
+        const {report: fresh, action: current} = await refreshExitAction(report, action, signal, req);
         storeReport(fresh);
-        const current = fresh.actions.find(a => a.id === action.id);
-        if (!current) throw new Error('This action is no longer available. The account has been refreshed.');
         const tx = await prepare(fresh.account, current.tx, request(signal), current.checks);
         setReview({report: fresh, title: current.title + ' · ' + current.detail, tx, checks: current.checks});
     });
@@ -262,6 +270,7 @@ export default function Sweep() {
                 </select></label>
                 <button className={styles.primary} disabled={busy || !!ledgerUnavailableReason()} onClick={connectAndScan}>Index Ledger addresses & scan</button>
                 <button disabled={busy || !indexedRangeReady} onClick={scanIndexed}>Scan indexed addresses</button>
+                {scanErrors.length > 0 && <button disabled={busy} onClick={retryFailed}>Retry failed accounts ({scanErrors.length})</button>}
                 <button disabled={busy || !!ledgerUnavailableReason()} onClick={reconnectLedger}>Reconnect Ledger</button>
                 {busy && <button onClick={() => controller.current?.abort()}>Stop</button>}
             </div>

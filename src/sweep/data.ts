@@ -1,8 +1,8 @@
 import {libs, makeTxBytes} from '@waves/waves-transactions';
 import Long from 'long';
-import {CONFIG, loadSnapshot, nodeRequest, NODE_URL, operationBlock, Position, validAddress} from '../dao/data';
+import {CONFIG, loadSnapshot, NODE_URL, operationBlock, Position, validAddress} from '../dao/data';
 import {LedgerAccount} from '../utils/ledger.transaction';
-import {inspectProtocols, verifyProtocol} from './protocols';
+import {inspectProtocols, PROTOCOLS, verifyProtocol} from './protocols';
 import {LockedBalance} from './reconcile';
 import {AmmPosition, inspectAmm, ScriptCheck, verifyAmmScripts} from './amm';
 
@@ -63,7 +63,35 @@ export function wireJson(body: any): string {
     };
     return encode(body);
 }
+class FetchFailure extends Error {
+    constructor(message: string, public retryable: boolean) {super(message); Object.setPrototypeOf(this, FetchFailure.prototype);}
+}
+function checkAbort(signal?: AbortSignal): void {
+    if (signal && signal.aborted) {const e = new Error('Scan stopped.'); e.name = 'AbortError'; throw e;}
+}
+function pause(ms: number, signal?: AbortSignal): Promise<void> {
+    checkAbort(signal);
+    return new Promise((resolve, reject) => {
+        const done = () => {if (signal) signal.removeEventListener('abort', abort); resolve();};
+        const timer = setTimeout(done, ms);
+        const abort = () => {clearTimeout(timer); if (signal) signal.removeEventListener('abort', abort);
+            const e = new Error('Scan stopped.'); e.name = 'AbortError'; reject(e);};
+        if (signal) signal.addEventListener('abort', abort);
+    });
+}
+// Share one bounded queue across scans, balance refreshes and protocol readers.
+let nodeActive = 0, nodeNextStart = 0;
+async function nodeSlot<T>(work: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+    while (true) {
+        checkAbort(signal);
+        if (nodeActive < 4 && Date.now() >= nodeNextStart) break;
+        await pause(100, signal);
+    }
+    nodeActive++; nodeNextStart = Date.now() + 100;
+    try {return await work();} finally {nodeActive--;}
+}
 export async function json(url: string, signal?: AbortSignal, body?: any): Promise<any> {
+    checkAbort(signal);
     const controller = new AbortController();
     const abort = () => controller.abort();
     if (signal) {signal.addEventListener('abort', abort); if (signal.aborted) abort();}
@@ -73,19 +101,49 @@ export async function json(url: string, signal?: AbortSignal, body?: any): Promi
         const response = await fetch(url, {signal: controller.signal, cache: 'no-store', headers: {
             Accept: 'application/json;large-significand-format=string', ...(body === undefined ? {} : {'Content-Type': 'application/json'})
         }, ...(body === undefined ? {} : {method: 'POST', body: wireJson(body)})});
+        // Gateways may return HTML instead of JSON. Preserve the HTTP status
+        // so a temporary 429/502/503 is still eligible for read-only retry.
+        if (!response.ok) throw new FetchFailure(`Request failed (${response.status}) at ${new URL(url).hostname}`,
+            [408, 429, 500, 502, 503, 504].includes(response.status));
         const data = await response.json();
-        if (!response.ok) throw new Error(`Request failed (${response.status}) at ${new URL(url).hostname}: ` + String(data.message || 'service unavailable').split(', log =')[0].slice(0, 300));
         if (url.startsWith(PUZZLE_API + '/aggregator/calc?') && data.error && /^Routes not found(?:,|$)/.test(data.error)
             && Array.isArray(data.routes) && !data.routes.length && String(data.cleanOut) === '0') throw new NoPuzzleRoute('No executable Puzzle route for this amount.');
         if (data.error) throw new Error(String(data.message || data.error).split(', log =')[0].slice(0, 500));
         return data;
     } catch (e) {
-        if (timedOut) throw new Error('Request timed out at ' + new URL(url).hostname + '; coverage is incomplete.');
+        checkAbort(signal);
+        if (timedOut) throw new FetchFailure('Request timed out at ' + new URL(url).hostname, true);
         throw e;
     } finally {clearTimeout(timer); if (signal) signal.removeEventListener('abort', abort);}
 
 }
-export const request = (signal?: AbortSignal): Request => (path, body) => json(NODE_URL + path, signal, body);
+// Official mainnet pool supports browser CORS. WX is a secondary read source.
+const READ_NODES = ['https://nodes.wavesnodes.com', NODE_URL];
+export const request = (signal?: AbortSignal): Request => {
+    let preferred = 0;
+    return async (path, body) => {
+        if (!path.startsWith('/') || path.startsWith('//')) throw new Error('Invalid node request path.');
+        // Broadcasting is never retried: an interrupted response may already
+        // represent an accepted transaction. Only explicit read POSTs qualify.
+        const safe = body === undefined || /^\/utils\/script\/evaluate\/[^/?]+$/.test(path) || path === '/transactions/calculateFee';
+        const first = preferred, attempts = safe ? 3 : 1;
+        for (let attempt = 0; attempt < attempts; attempt++) {
+            const node = safe ? (first + attempt) % READ_NODES.length : 0;
+            try {
+                const result = await nodeSlot(() => json(READ_NODES[node] + path, signal, body), signal);
+                if (safe) preferred = node;
+                return result;
+            } catch (e) {
+                checkAbort(signal);
+                const transient = e instanceof FetchFailure ? e.retryable : e instanceof TypeError || e instanceof SyntaxError;
+                if (!safe || !transient || attempt === attempts - 1) {
+                    throw new Error(`${e.message} · ${path.split('?')[0]}${safe && transient ? ' (after 3 attempts)' : ''}`);
+                }
+                await pause(400 * (attempt + 1), signal);
+            }
+        }
+    };
+};
 const list = (value: any): any[] => {if (!Array.isArray(value)) throw new Error('Unexpected service response.'); return value;};
 const invoke = (dApp: string, name: string, args: any[] = []) => ({type: 16, version: 2, dApp, call: {function: name, args}, payment: []});
 const str = (value: string) => ({type: 'string', value});
@@ -146,7 +204,7 @@ export async function refreshTokenBalances(report: AccountReport, req: Request =
                 const details = b.issueTransaction || await req('/assets/details/' + b.assetId);
                 if (!Number.isInteger(details.decimals) || details.decimals < 0 || details.decimals > 8) throw new Error('Invalid decimals');
                 updated.push({id: b.assetId, name: details.name || b.assetId, decimals: details.decimals, balance: units(b.balance), issuer: details.issuer || details.sender});
-            } catch (e) {issues.push('Token metadata: ' + b.assetId + ' could not be displayed: ' + e.message);}
+            } catch (e) {if (e.name === 'AbortError') throw e; issues.push('Token metadata: ' + b.assetId + ' could not be displayed: ' + e.message);}
         }
     };
     await Promise.all([worker(), worker(), worker(), worker()]);
@@ -155,6 +213,57 @@ export async function refreshTokenBalances(report: AccountReport, req: Request =
     report.assets.filter(a => a.nft && !updated.some(b => b.id === a.id)).forEach(a => updated.push(a));
     return {...report, assets: updated, available: units(balance.available), height: Number(block.height), issues,
         used: report.used || updated.some(a => a.balance !== '0'), balancesAt: Date.now()};
+}
+
+async function inspectLeases(report: AccountReport, req: Request): Promise<void> {
+    const account = report.account;
+    const leases = list(await req('/leasing/active/' + account.address));
+    const leased = leases.filter(l => l.sender === account.address).reduce((sum, l) => sum.add(Long.fromString(units(l.amount))), Long.ZERO).toString();
+    if (leased !== '0') report.locked.push({assetId: 'WAVES', name: 'WAVES leases', amount: leased, decimals: 8, protocol: 'native leasing'});
+    for (const l of leases) {
+        // Leases created by a contract must be cancelled through that contract.
+        if (l.sender !== account.address || l.originTransactionId && l.originTransactionId !== (l.id || l.leaseId)) {
+            report.issues.push('Contract-created lease needs its protocol withdrawal: ' + (l.id || l.leaseId)); continue;
+        }
+        report.actions.push({id: 'lease:' + (l.id || l.leaseId), title: 'Cancel WAVES lease', detail: formatUnits(units(l.amount)) + ' WAVES',
+            tx: {type: 9, version: 3, leaseId: l.id || l.leaseId}});
+    }
+}
+
+async function inspectPwr(report: AccountReport, req: Request): Promise<void> {
+    const account = report.account;
+    const daoReq = req;
+    const [snapshot, entries] = await Promise.all([loadSnapshot(account.address, daoReq), daoReq('/addresses/data/' + CONFIG)]);
+    const config: any = {}; entries.forEach((e: any) => config[e.key] = e.value);
+    report.positions = snapshot.positions.filter((p: Position) => p.committed + p.withdrawing + p.pendingCommit > 0);
+    report.actions.push(...pwrActions(report.positions, config));
+    const pwrLocked = report.positions.reduce((sum, p) => sum.add(Long.fromString(units(p.committed))).add(Long.fromString(units(p.withdrawing))).add(Long.fromString(units(p.pendingCommit))), Long.ZERO).toString();
+    if (pwrLocked !== '0') report.locked.push({assetId: '2thsACuHmzDMuNezPM32wg9a3BwUzBWDeSKakgz3cw21', name: 'PWR including withdrawal cooldowns', amount: pwrLocked, decimals: 8, protocol: config.contract_staking});
+    const advice = await daoReq('/utils/script/evaluate/' + config.contract_voting_rewards, {expr: `adviseUser("${account.address}")`});
+    const match = advice.result && advice.result.type === 'String' && /(?:^|, )claimable: (\d+)(?:,|$)/.exec(advice.result.value);
+    if (!match) throw new Error('Unrecognized Mother DAO reward response.');
+    if (units(match[1]) !== '0') {
+        const reason = operationBlock(config, 'voting_power_claim', account.address) || operationBlock(config, 'voting_rewards_claim', account.address);
+        if (reason) report.issues.push(reason);
+        else report.actions.unshift({id: 'pwr-rewards', title: 'Claim Mother DAO rewards before exiting',
+            detail: `${formatUnits(match[1])} PWR · rewards are added to the stake; refresh, then exit`, tx: invoke(config.contract_voting_power, 'claim')});
+    }
+}
+
+async function inspectPuzzle(report: AccountReport, req: Request): Promise<void> {
+    const account = report.account;
+    const pattern = `^(${account.address}_(staked|unstake_limit|lastUnstakeHeight|unstaked)|setup_(shutdown|unstakePeriod)|global_(unstakeLimit|addressUnstakeLimit|lastUnstakeHeight|unstaked))$`;
+    const entries = list(await req(`/addresses/data/${PUZZLE_STAKING}?matches=${encodeURIComponent(pattern)}`));
+    const stake = entries.find(e => e.key === account.address + '_staked');
+    if (stake && units(stake.value) !== '0') {
+        await verifyProtocol(PUZZLE_STAKING, req);
+        report.locked.push({assetId: 'HEB8Qaw9xrWpWs8tHsiATYGBWDBtP2S7kcPALrMu43AS', name: 'PUZZLE', amount: units(stake.value), decimals: 8, protocol: PUZZLE_STAKING});
+        const data: any = {}; entries.forEach(e => data[e.key] = e.value);
+        const available = puzzleUnstakeLimit(data, account.address, report.height);
+        if (available !== units(stake.value)) report.issues.push(`PUZZLE staking: ${formatUnits(stake.value)} staked, ${formatUnits(available)} available under current withdrawal caps. Refresh after the limit resets.`);
+        if (available !== '0') report.actions.push({id: 'puzzle-unstake', title: 'Unstake PUZZLE and claim rewards', detail: formatUnits(available) + ' PUZZLE',
+            tx: invoke(PUZZLE_STAKING, 'unStake', [{type: 'integer', value: available}])});
+    }
 }
 
 export async function inspectAccount(account: AccountReport['account'], signal?: AbortSignal,
@@ -189,19 +298,7 @@ export async function inspectAccount(account: AccountReport['account'], signal?:
         }
         throw new Error('More than 10,000 NFTs; inventory is incomplete.');
     });
-    await attempt('Active leases', async () => {
-        const leases = list(await req('/leasing/active/' + account.address));
-        const leased = leases.filter(l => l.sender === account.address).reduce((sum, l) => sum.add(Long.fromString(units(l.amount))), Long.ZERO).toString();
-        if (leased !== '0') report.locked.push({assetId: 'WAVES', name: 'WAVES leases', amount: leased, decimals: 8, protocol: 'native leasing'});
-        for (const l of leases) {
-            // Leases created by a contract must be cancelled through that contract.
-            if (l.sender !== account.address || l.originTransactionId && l.originTransactionId !== (l.id || l.leaseId)) {
-                report.issues.push('Contract-created lease needs its protocol withdrawal: ' + (l.id || l.leaseId)); continue;
-            }
-            report.actions.push({id: 'lease:' + (l.id || l.leaseId), title: 'Cancel WAVES lease', detail: formatUnits(units(l.amount)) + ' WAVES',
-                tx: {type: 9, version: 3, leaseId: l.id || l.leaseId}});
-        }
-    });
+    await attempt('Active leases', () => inspectLeases(report, req));
     await attempt('Transaction history', async () => {
         let after = ''; const seen = new Set<string>();
         for (let page = 0; page < historyPages; page++) {
@@ -237,38 +334,8 @@ export async function inspectAccount(account: AccountReport['account'], signal?:
             } catch (e) {if (signal && signal.aborted) throw e; report.issues.push('Indexed asset lookup unavailable: ' + b.assetId);}
         }
     });
-    await attempt('PWR DAO positions', async () => {
-        const daoReq = nodeRequest(signal);
-        const [snapshot, entries] = await Promise.all([loadSnapshot(account.address, daoReq), daoReq('/addresses/data/' + CONFIG)]);
-        const config: any = {}; entries.forEach((e: any) => config[e.key] = e.value);
-        report.positions = snapshot.positions.filter((p: Position) => p.committed + p.withdrawing + p.pendingCommit > 0);
-        report.actions.push(...pwrActions(report.positions, config));
-        const pwrLocked = report.positions.reduce((sum, p) => sum.add(Long.fromString(units(p.committed))).add(Long.fromString(units(p.withdrawing))).add(Long.fromString(units(p.pendingCommit))), Long.ZERO).toString();
-        if (pwrLocked !== '0') report.locked.push({assetId: '2thsACuHmzDMuNezPM32wg9a3BwUzBWDeSKakgz3cw21', name: 'PWR including withdrawal cooldowns', amount: pwrLocked, decimals: 8, protocol: config.contract_staking});
-        const advice = await daoReq('/utils/script/evaluate/' + config.contract_voting_rewards, {expr: `adviseUser("${account.address}")`});
-        const match = advice.result && advice.result.type === 'String' && /(?:^|, )claimable: (\d+)(?:,|$)/.exec(advice.result.value);
-        if (!match) throw new Error('Unrecognized Mother DAO reward response.');
-        if (units(match[1]) !== '0') {
-            const reason = operationBlock(config, 'voting_power_claim', account.address) || operationBlock(config, 'voting_rewards_claim', account.address);
-            if (reason) report.issues.push(reason);
-            else report.actions.unshift({id: 'pwr-rewards', title: 'Claim Mother DAO rewards before exiting',
-                detail: `${formatUnits(match[1])} PWR · rewards are added to the stake; refresh, then exit`, tx: invoke(config.contract_voting_power, 'claim')});
-        }
-    });
-    await attempt('Puzzle staking', async () => {
-        const pattern = `^(${account.address}_(staked|unstake_limit|lastUnstakeHeight|unstaked)|setup_(shutdown|unstakePeriod)|global_(unstakeLimit|addressUnstakeLimit|lastUnstakeHeight|unstaked))$`;
-        const entries = list(await req(`/addresses/data/${PUZZLE_STAKING}?matches=${encodeURIComponent(pattern)}`));
-        const stake = entries.find(e => e.key === account.address + '_staked');
-        if (stake && units(stake.value) !== '0') {
-            await verifyProtocol(PUZZLE_STAKING, req);
-            report.locked.push({assetId: 'HEB8Qaw9xrWpWs8tHsiATYGBWDBtP2S7kcPALrMu43AS', name: 'PUZZLE', amount: units(stake.value), decimals: 8, protocol: PUZZLE_STAKING});
-            const data: any = {}; entries.forEach(e => data[e.key] = e.value);
-            const available = puzzleUnstakeLimit(data, account.address, report.height);
-            if (available !== units(stake.value)) report.issues.push(`PUZZLE staking: ${formatUnits(stake.value)} staked, ${formatUnits(available)} available under current withdrawal caps. Refresh after the limit resets.`);
-            if (available !== '0') report.actions.push({id: 'puzzle-unstake', title: 'Unstake PUZZLE and claim rewards', detail: formatUnits(available) + ' PUZZLE',
-                tx: invoke(PUZZLE_STAKING, 'unStake', [{type: 'integer', value: available}])});
-        }
-    });
+    await attempt('PWR DAO positions', () => inspectPwr(report, req));
+    await attempt('Puzzle staking', () => inspectPuzzle(report, req));
     await attempt('AMM pools', async () => {
         const candidates = [...report.protocols, ...report.indexed.map(p => p.dapp), ...report.assets.map(a => a.issuer)].filter((a): a is string => !!a && validAddress(a));
         const amm = await inspectAmm(account.address, report.assets, req, signal, undefined, candidates.map(address => ({address, name: 'Discovered AMM ' + address})));
@@ -283,6 +350,50 @@ export async function inspectAccount(account: AccountReport['account'], signal?:
     if (report.script && report.script !== 'base64:BgICCAIAAACM2Hc5') report.issues.push('Custom account script: use the IDE signer after reviewing its authorization rules.');
     report.scanStatus = undefined; emit();
     return report;
+}
+
+// Recheck only the action's live protocol state; discovery history is unrelated
+// to preparing an already discovered withdrawal.
+export async function refreshExitAction(report: AccountReport, action: ExitAction, signal?: AbortSignal,
+    req: Request = request(signal)): Promise<{report: AccountReport; action: ExitAction}> {
+    checkAbort(signal);
+    let fresh = await refreshTokenBalances(report, req);
+    const fragment: AccountReport = {...fresh, actions: [], positions: [], ammPositions: [], issues: [], locked: []};
+    let belongs: (a: ExitAction) => boolean;
+    let lockedBelongs: (p: LockedBalance) => boolean;
+    if (action.id.startsWith('amm:')) {
+        const pool = report.ammPositions.find(p => action.id.startsWith('amm:' + p.address + ':'));
+        if (!pool) throw new Error('Pool position is missing. Refresh account.');
+        const amm = await inspectAmm(report.account.address, fresh.assets, req, signal, [{address: pool.address, name: pool.name}]);
+        fragment.actions = amm.actions; fragment.ammPositions = amm.positions; fragment.issues = amm.notes;
+        belongs = a => a.id.startsWith('amm:' + pool.address + ':');
+        lockedBelongs = p => p.protocol === pool.address;
+        fragment.locked = amm.positions.filter(p => p.staked !== '0').map(p => ({assetId: p.lp, name: p.name + ' LP', amount: p.staked, decimals: p.decimals, protocol: p.address}));
+        fresh.ammPositions = [...fresh.ammPositions.filter(p => p.address !== pool.address), ...amm.positions];
+    } else if (action.id.startsWith('pwr-')) {
+        await inspectPwr(fragment, req); fresh.positions = fragment.positions;
+        belongs = a => a.id.startsWith('pwr-');
+        lockedBelongs = p => p.assetId === '2thsACuHmzDMuNezPM32wg9a3BwUzBWDeSKakgz3cw21';
+    } else if (action.id === 'puzzle-unstake') {
+        await inspectPuzzle(fragment, req); belongs = a => a.id === 'puzzle-unstake';
+        lockedBelongs = p => p.protocol === PUZZLE_STAKING;
+    } else if (action.id.startsWith('lease:')) {
+        await inspectLeases(fragment, req); belongs = a => a.id.startsWith('lease:');
+        lockedBelongs = p => p.protocol === 'native leasing';
+    } else {
+        const protocol = PROTOCOLS.find(p => action.id.startsWith(p.id + ':'));
+        if (!protocol) throw new Error('Unknown withdrawal protocol. Refresh account.');
+        const other = await inspectProtocols(report.account.address, fresh.height, req, protocol.id);
+        fragment.actions = other.actions; fragment.issues = other.notes; fragment.locked = other.locked;
+        belongs = a => a.id.startsWith(protocol.id + ':');
+        lockedBelongs = p => p.protocol === protocol.address;
+    }
+    checkAbort(signal);
+    fresh = {...fresh, actions: [...fresh.actions.filter(a => !belongs(a)), ...fragment.actions],
+        locked: [...fresh.locked.filter(p => !lockedBelongs(p)), ...fragment.locked], issues: [...fresh.issues, ...fragment.issues]};
+    const current = fragment.actions.find(a => a.id === action.id);
+    if (!current) throw new Error('This action is no longer available. ' + fragment.issues.join(' ') + ' Refresh account to update the inventory.');
+    return {report: fresh, action: current};
 }
 
 export function validateRange(start: number, end: number): void {

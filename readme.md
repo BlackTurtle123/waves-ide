@@ -237,3 +237,17 @@ by preparing smaller withdrawals.
 Puzzle split-route rounding is bounded to at most one base unit per extra route.
 The transaction pays only the exact encoded route total; leftover input stays in
 the wallet and is displayed as rounding dust, never sent as an unexplained excess.
+
+Sweep node reads prefer the [official Waves mainnet pool](https://docs.waves.tech/en/waves-node/node-api/)
+with WX as a secondary source. At most four node requests run concurrently, with
+paced starts. Transient network errors, timeouts, 429 and selected server errors
+receive up to three attempts with backoff and node fallback. Cancellation stops
+queued reads and retries. Broadcast and validation POSTs are never retried.
+**Retry failed accounts** uses the indexed addresses already in memory, without
+Ledger access or rescanning successful accounts. Failed AMM batch reads are evicted
+so a temporary outage cannot poison the rest of a range scan.
+
+Preparing an unlock refreshes balances and the selected protocol's current state.
+It does not rescan transaction history, NFT inventory, Wscan or unrelated pools.
+Full discovery remains available through **Refresh account**. Changed scripts,
+removed positions and newly blocked withdrawals still prevent preparation.

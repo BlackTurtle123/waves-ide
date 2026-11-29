@@ -191,3 +191,32 @@ test('Puzzle split rounding pays only the exact routed amount and rejects excess
   assert.throws(()=>validateQuoteRoutes(response,publicKey,'WAVES','101'),/requested amount/);
  }finally{global.fetch=original;}
 });
+
+test('lease withdrawal refreshes live leases without history and rejects a cancelled lease',async()=>{
+ const {refreshExitAction}=require('../src/sweep/data');
+ const action={id:'lease:lease1',tx:{type:9,leaseId:'lease1'}};
+ const report={account,assets:[],actions:[action],positions:[],ammPositions:[],locked:[],issues:[],used:true};
+ let leases=[{id:'lease1',sender:address,amount:'12345'}];const paths=[];
+ const req=async path=>{paths.push(path);
+  if(path==='/blocks/headers/last')return {height:100,generator:address};
+  if(path.startsWith('/addresses/balance/'))return {regular:'1000000',available:'900000'};
+  if(path.startsWith('/assets/balance/'))return {balances:[]};
+  if(path.startsWith('/leasing/active/'))return leases;
+  throw Error('Unexpected scan: '+path);
+ };
+ const fresh=await refreshExitAction(report,action,undefined,req);assert.equal(fresh.action.tx.leaseId,'lease1');assert.equal(paths.length,4);
+ leases=[];await assert.rejects(refreshExitAction(report,action,undefined,req),/no longer available/);
+});
+test('a selected staking protocol does not scan unrelated protocols or transaction history',async()=>{
+ const {refreshExitAction}=require('../src/sweep/data');const {PROTOCOLS}=require('../src/sweep/protocols');const selected=PROTOCOLS.find(p=>p.id==='wx');const paths=[];
+ const report={account,assets:[],actions:[],positions:[],ammPositions:[],locked:[],issues:[],used:true};
+ await assert.rejects(refreshExitAction(report,{id:'wx:unlock:1',tx:{}},undefined,async path=>{
+  paths.push(path);
+  if(path==='/blocks/headers/last')return {height:100,generator:address};
+  if(path.startsWith('/addresses/balance/'))return {regular:'1000000',available:'900000'};
+  if(path.startsWith('/assets/balance/'))return {balances:[]};
+  if(path.startsWith('/addresses/data/'+selected.address))return [];
+  throw Error('Unexpected scan: '+path);
+ }),/no longer available/);
+ assert.equal(paths.length,4);
+});

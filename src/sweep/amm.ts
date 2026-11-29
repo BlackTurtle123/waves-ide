@@ -147,7 +147,8 @@ export function ammScanRequest(users: string[], req: Request): Request {
         const group = users.slice(offset, offset + 50);
         const base = path.split('?')[0], key = base + ':' + offset;
         if (!cache[key]) cache[key] = req(base + '?matches=' + encodeURIComponent(`^((${group.join('|')})_indexStaked|global_(poolToken_id|indexStaked)|static_poolDomain)$`));
-        const entries = await cache[key];
+        let entries: any;
+        try {entries = await cache[key];} catch (e) {delete cache[key]; throw e;}
         if (!Array.isArray(entries)) throw new Error('Unexpected batched AMM response.');
         const select = new RegExp(pattern);
         return entries.filter((e: any) => select.test(e.key));

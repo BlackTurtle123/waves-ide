@@ -78,3 +78,27 @@ test('one AMM request indexes all 50 accounts, while each account receives only 
  for(let i=0;i<50;i++){const result=await req(path(users[i]));assert.equal(result.length,2);assert.equal(result[0].value,i);}
  assert.equal(calls,1);
 });
+
+test('a failed batched pool lookup can recover for the next account',async()=>{
+ const {ammScanRequest}=require('../src/sweep/amm');let calls=0;
+ const req=ammScanRequest([user],async()=>{if(++calls===1)throw Error('Temporary outage');return [{key:user+'_indexStaked',value:'7'}];});
+ const path='/addresses/data/'+pool+'?matches='+encodeURIComponent(`^(${user}_indexStaked|global_(poolToken_id|indexStaked)|static_poolDomain)$`);
+ await assert.rejects(req(path),/outage/);assert.equal((await req(path))[0].value,'7');assert.equal(calls,2);
+});
+test('preparing an AMM exit refreshes only balances and the selected pool',async()=>{
+ const {refreshExitAction}=require('../src/sweep/data');
+ await fixture({},async(r,req)=>{
+  const paths=[],action=r.actions[0];
+  const report={account:{address:user,publicKey},assets:[],issues:[],used:true,actions:r.actions,ammPositions:r.positions,positions:[],locked:[]};
+  const fresh=await refreshExitAction(report,action,undefined,async(path,body)=>{
+   paths.push(path);
+   if(path==='/blocks/headers/last')return {height:100,generator:user};
+   if(path.startsWith('/addresses/balance/'))return {regular:'10000000',available:'10000000'};
+   if(path.startsWith('/assets/balance/'))return {balances:[]};
+   return req(path,body);
+  });
+  assert.equal(fresh.action.tx.call.args[0].value,'123456789');assert.equal(fresh.report.locked[0].amount,'123456789');
+  assert(paths.every(p=>!p.includes('/transactions/address/')&&!p.includes('/assets/nft/')));
+  assert(paths.filter(p=>p.startsWith('/addresses/data/')).every(p=>p.includes(pool)));
+ });
+});

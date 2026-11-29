@@ -59,7 +59,7 @@ export function evaluationValue(result: any): any {
     if (result.type === 'Array') return result.value.map(evaluationValue);
     throw new Error('Unsupported contract evaluation type: ' + result.type);
 }
-export async function inspectProtocols(user: string, height: number, req: Request): Promise<{actions: ExitAction[]; notes: string[]; detected: boolean; locked: LockedBalance[]}> {
+export async function inspectProtocols(user: string, height: number, req: Request, only?: string): Promise<{actions: ExitAction[]; notes: string[]; detected: boolean; locked: LockedBalance[]}> {
     if (!validAddress(user)) throw new Error('Invalid mainnet account.');
     const actions: ExitAction[] = [], notes: string[] = [];
     const lockedBalances: LockedBalance[] = [];
@@ -72,7 +72,7 @@ export async function inspectProtocols(user: string, height: number, req: Reques
     };
     let detected = false;
     const quoted = `"${user}"`, addr = `Address(base58'${user}')`;
-    for (const p of PROTOCOLS) {
+    for (const p of PROTOCOLS.filter(p => !only || p.id === only)) {
         try {
             const pattern = `^(${user}_.*|staked_${user}|block_unlock_${user}|%s%s__lock__${user}|%s%s%s__paramByUser__${user}__.*|%s%s%s__rwd__${user}__.*|%s%s__.*__${user}|active|config)$`;
             const entries = await req(`/addresses/data/${p.address}?matches=${encodeURIComponent(pattern)}`);
