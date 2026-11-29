@@ -25,11 +25,14 @@ test('cannot sign before a Ledger account has been connected', async () => {
 });
 
 test('device rejection, locked app and unsupported versions have actionable messages', () => {
-    assert.match(ledgerError({statusCode: 0x6985}), /rejected/);
+    assert.match(ledgerError({statusCode: 0x6985}), /0x6985: conditions not satisfied/);
+    assert.doesNotMatch(ledgerError({statusCode: 0x6985}), /rejected/);
     assert.match(ledgerError({status: 0x9100}), /rejected/);
     assert.match(ledgerError({statusCode: 0x6986}), /Unlock Ledger/);
     assert.match(ledgerError({statusCode: 0x5515}), /locked.*PIN.*Waves/);
     assert.match(ledgerError({statusCode: 0x9104}), /does not support/);
+    assert.match(ledgerError({statusCode: 0x9105}), /decode.*0x9105/);
+    assert.match(ledgerError({status: 0x9106}), /decode.*0x9106/);
     assert.match(ledgerError({id: 'InvalidSequence'}), /Unplug Ledger.*Reconnect Ledger/);
 });
 

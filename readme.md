@@ -119,7 +119,7 @@ address with Ledger and switching to another address.
 Open `/sweep` from the IDE footer. This **mainnet** tool discovers accounts in a
 chosen Ledger index range, inventories tokens/NFTs and protocol positions, prepares
 withdrawals, and quotes sales through Puzzle Swap or transfers to a chosen address.
-It reuses the IDE's Ledger 4.0.3 connection and protobuf signer. Version 4.0.3 was
+It reuses the IDE's Ledger 4.0.3 connection and transaction signer. Version 4.0.3 was
 also the registry's latest `@waves/ledger` release when checked on 2026-11-28.
 Use desktop Chrome/Edge on HTTPS or localhost with the Waves app open. Physical
 Ledger discovery/signing remains a required manual acceptance check.
@@ -140,7 +140,10 @@ Ledger discovery/signing remains a required manual acceptance check.
    the call. Assets without a route can still be transferred, including NFTs.
 4. Enter a transfer destination. The WAVES transfer subtracts the calculated
    transaction fee and chosen reserve (default 0.05 WAVES); use zero reserve only
-   for the final transfer after all other actions finish.
+   for the final transfer after all other actions finish. Transfers use version 2
+   from preparation through signing: the released Ledger Waves app's transfer
+   parser expects that binary format, not version 3 protobuf. Re-prepare any old
+   version 3 transfer draft; signing never silently changes a reviewed transaction.
 5. Review the exact sender/recipient/fee/transaction, approve on Ledger, then
    separately publish. Signed transactions are validated against current node
    state before broadcast. Check confirmations and refresh the account; a node

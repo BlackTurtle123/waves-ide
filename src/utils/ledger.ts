@@ -22,9 +22,11 @@ export function ledgerError(error: any): string {
     if (isLedgerFramingError(error)) return 'Ledger USB connection lost packet synchronization (Invalid sequence/channel/tag). Unplug Ledger, close Ledger Live and other wallet tabs using it, reconnect, unlock it and open Waves, then click Reconnect Ledger. No transaction was published.';
     const status = error && (error.statusCode || error.status);
     if (status === 0x5515) return 'Ledger is locked. Unlock it with your PIN on the device, open the Waves app, then reconnect.';
-    if (status === 0x6985 || status === 0x9100) return 'Signing was rejected on Ledger. Your transaction was not changed.';
+    if (status === 0x9100) return 'Request rejected on Ledger (0x9100). Your transaction was not changed.';
+    if (status === 0x6985) return 'Ledger could not process this request (0x6985: conditions not satisfied). For a transfer, prepare a new version 2 draft. Your transaction was not changed.';
     if (status === 0x6986 || status === 0x6e00 || status === 0x6d00) return 'Unlock Ledger and open the Waves app, then reconnect.';
     if (status === 0x9104 || status === 0x9102) return 'The Ledger Waves app does not support this transaction type or version. Check for an app update.';
+    if (status === 0x9105 || status === 0x9106) return 'Ledger could not decode this transaction (0x' + status.toString(16) + '). Prepare a compatible transaction version. Your transaction was not changed.';
     return error && error.message ? error.message : 'Ledger could not sign. Unlock the device, open Waves, and close other applications using Ledger.';
 }
 

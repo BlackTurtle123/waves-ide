@@ -45,9 +45,13 @@ test('PUZZLE withdrawal caps reset exactly at the boundary and constrain both ac
     assert.equal(puzzleUnstakeLimit({...data, setup_shutdown: true}, address, 1500), '0');
 });
 test('WAVES transfer leaves both the actual fee and selected reserve; asset transfers use refreshed balances', async () => {
-    const req = async (path) => {
+    const req = async (path, body) => {
         if (path === '/utils/time') return {NTP: Date.now()};
-        if (path === '/transactions/calculateFee') return {feeAmount: 500000, feeAssetId: null};
+        if (path === '/transactions/calculateFee') {
+            assert.equal(body.version, 2, 'calculate the fee for the Ledger-compatible transfer version');
+            assert.deepEqual(Array.from(makeTxBytes(body).slice(0, 2)), [4, 2]);
+            return {feeAmount: 500000, feeAssetId: null};
+        }
         if (path.includes('/addresses/balance/')) return {available: '10000000'};
         if (path.includes('/assets/balance/')) return {balance: '9223372036854775807'};
         throw Error(path);
@@ -60,6 +64,36 @@ test('WAVES transfer leaves both the actual fee and selected reserve; asset tran
     assert.equal(asset.amount, '9223372036854775807'); assert(makeTxBytes(asset).length > 0);
     await assert.rejects(prepareTransfer(report, {id: 'WAVES'}, address, '0', req), /different/);
     await assert.rejects(prepareTransfer(report, {id: 'WAVES'}, recipient, '10000000', req), /Not enough/);
+});
+test('reported WAVES transfer uses Ledger v2 bytes without changing reviewed fields when signed', async () => {
+    const {binary} = require('@waves/marshall');
+    const {signLedgerTransaction} = require('../src/utils/ledger.transaction');
+    const sender = {address: '3PH3K5hyTYgM7Knt4vaXb9vbYZUABJQAFse',
+        publicKey: '6TdaXEfhnjYquvPf3yV7MFxt2CbgFmaqsvGwkKfXtKi4', index: 0};
+    const destination = '3PQBaz1evKJrQhQ2EDSfZj3GuYqeh2hGtYh';
+    const req = async path => {
+        if (path === '/utils/time') return {NTP: 1795973777001};
+        if (path === '/transactions/calculateFee') return {feeAmount: 100000, feeAssetId: null};
+        if (path === '/addresses/balance/details/' + sender.address) return {available: '1400923237818'};
+        throw Error(path);
+    };
+    const tx = await prepareTransfer({account: sender}, {id: 'WAVES'}, destination, '5000000', req);
+    const before = JSON.stringify(tx), bytes = makeTxBytes(tx);
+    assert.deepEqual(binary.parseTx(bytes), {
+        type: 4, version: 2, senderPublicKey: sender.publicKey, recipient: destination,
+        amount: '1400918137818', fee: '100000', timestamp: '1795973777001',
+        assetId: null, feeAssetId: null, attachment: ''
+    });
+    // Stop at the hardware boundary: this fixture cannot sign for the real wallet.
+    const stopped = new Error('test device boundary');
+    await assert.rejects(signLedgerTransaction(tx, {...sender, chainId: 87}, 87, 0, async data => {
+        assert.equal(data.dataType, 4); assert.equal(data.dataVersion, 2);
+        assert.equal(data.amountPrecision, 8); assert.equal(data.feePrecision, 8);
+        assert.deepEqual(data.dataBuffer, bytes);
+        throw stopped;
+    }, async () => 8), error => error === stopped);
+    assert.equal(JSON.stringify(tx), before);
+    assert.deepEqual(tx.proofs, []);
 });
 test('quotes bind input, output, amount and route parameters, rejecting altered routes', async () => {
     const route = {in: 100, exchanges: [{pool: address, type: 'wx', from: publicKey, to: 'WAVES'}]};

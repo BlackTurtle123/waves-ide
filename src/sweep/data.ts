@@ -452,7 +452,9 @@ export async function prepareTransfer(report: AccountReport, asset: Asset, recip
     if (asset.id === 'WAVES') amount = units((await req('/addresses/balance/details/' + report.account.address)).available);
     else amount = units((await req(`/assets/balance/${report.account.address}/${asset.id}`)).balance);
     if (amount === '0') throw new Error('This balance is already empty.');
-    const tx = await prepare(report.account, {type: 4, version: 3, recipient, assetId: asset.id === 'WAVES' ? null : asset.id, amount, attachment: ''}, req);
+    // Ledger's released Waves app parses transfers in the v2 binary format.
+    // Select it before fee calculation/review, never rewrite reviewed signing bytes.
+    const tx = await prepare(report.account, {type: 4, version: 2, recipient, assetId: asset.id === 'WAVES' ? null : asset.id, amount, attachment: ''}, req);
     if (asset.id === 'WAVES') tx.amount = minus(minus(amount, String(tx.fee)), units(reserve));
     else minus(units((await req('/addresses/balance/details/' + report.account.address)).available), String(tx.fee));
     if (tx.amount === '0') throw new Error('Nothing remains after the fee and reserve.');
