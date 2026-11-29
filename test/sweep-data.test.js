@@ -177,3 +177,17 @@ test('balances are published before a stalled NFT/protocol scan and survive its 
  assert.equal(snapshots[0].assets.find(a=>a.id===publicKey).balance,'123');
  assert.equal(snapshots[0].used,true);
 });
+
+test('Puzzle split rounding pays only the exact routed amount and rejects excess or material underspending',async()=>{
+ const original=global.fetch;
+ const routes=[{in:55,exchanges:[{pool:address,type:'wx',from:publicKey,to:'WAVES'}]},{in:45,exchanges:[{pool:recipient,type:'wx',from:publicKey,to:'WAVES'}]}];
+ const response={routes,parameters:`55/${address},wx,${publicKey},WAVES|45/${recipient},wx,${publicKey},WAVES`,cleanOut:100000,priceImpact:0};
+ global.fetch=async()=>({ok:true,json:async()=>response});
+ try{
+  const quote=await getQuote(publicKey,'WAVES','101',100);
+  assert.equal(quote.amountIn,'100');assert.equal(quote.roundingDust,'1');assert.equal(quoteTemplate(quote).payment[0].amount,'100');
+  await assert.rejects(getQuote(publicKey,'WAVES','102',100),/requested amount/);
+  await assert.rejects(getQuote(publicKey,'WAVES','99',100),/requested amount/);
+  assert.throws(()=>validateQuoteRoutes(response,publicKey,'WAVES','101'),/requested amount/);
+ }finally{global.fetch=original;}
+});

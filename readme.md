@@ -233,3 +233,7 @@ Pool semantics were reviewed from deployed decompilations on 2026-11-29, includi
 the Arkimals router's `(pool, amount)` argument order and the native pool's 10%
 incident safeguard. The safeguard compares the whole stake and cannot be bypassed
 by preparing smaller withdrawals.
+
+Puzzle split-route rounding is bounded to at most one base unit per extra route.
+The transaction pays only the exact encoded route total; leftover input stays in
+the wallet and is displayed as rounding dust, never sent as an unexplained excess.

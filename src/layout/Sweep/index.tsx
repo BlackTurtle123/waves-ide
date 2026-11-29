@@ -332,6 +332,7 @@ export default function Sweep() {
                             <button disabled={busy || !recipient.trim()} onClick={() => transfer(active, a)}>Transfer</button></div></div>)}
                     {quote && quote.address === active.account.address && <div className={styles.quote} ref={quotePanel}>
                         <h3>Puzzle Swap quote</h3><p>{formatUnits(quote.value.amountIn, quote.asset.decimals)} {quote.asset.name} → <strong>{formatUnits(quote.value.expectedOut, quote.outDecimals)} {quote.outName}</strong></p>
+                        {quote.value.roundingDust && quote.value.roundingDust !== '0' && <small>Puzzle split rounding leaves {formatUnits(quote.value.roundingDust, quote.asset.decimals)} {quote.asset.name} in this wallet. Refresh after the swap to transfer remaining dust.</small>}
                         <p>Estimated rate: 1 {quote.asset.name} ≈ {(Number(formatUnits(quote.value.expectedOut, quote.outDecimals)) / Number(formatUnits(quote.value.amountIn, quote.asset.decimals))).toPrecision(8)} {quote.outName}</p>
                         <p>Minimum received: {formatUnits(quote.value.minOut, quote.outDecimals)} {quote.outName} · Price impact: {(quote.value.priceImpact * 100).toFixed(2)}%</p>
                         <small>Includes Puzzle's quoted aggregator fee; network fee is shown in the transaction review. Quoted {new Date(quote.value.fetchedAt).toLocaleTimeString()}, valid here for 60 seconds.</small>

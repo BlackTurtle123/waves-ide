@@ -24,7 +24,7 @@ export interface AccountReport {
 }
 export interface Quote {
     assetIn: string; assetOut: string; amountIn: string; expectedOut: string; minOut: string;
-    priceImpact: number; parameters: string; routes: any[]; fetchedAt: number; slippageBps: number;
+    roundingDust?: string; priceImpact: number; parameters: string; routes: any[]; fetchedAt: number; slippageBps: number;
 }
 
 // Preserve all signed 64-bit chain amounts, including large spam-token supplies.
@@ -355,12 +355,24 @@ export async function getQuote(assetIn: string, assetOut: string, amountIn: stri
     const expectedOut = units(q.cleanOut);
     if (expectedOut === '0' && Array.isArray(q.routes) && !q.routes.length) throw new NoPuzzleRoute('No executable Puzzle route for this amount.');
     if (expectedOut === '0' || typeof q.parameters !== 'string' || !q.parameters || !Array.isArray(q.routes) || !q.routes.length) throw new Error('Puzzle returned an invalid route.');
-    validateQuoteRoutes(q, assetIn, assetOut, amountIn);
+    // Split routes round each allocation down. Accept only the bounded loss
+    // of at most one base unit per extra route; pay the exact encoded total so
+    // unspent input stays in the wallet rather than relying on router refunds.
+    if (q.routes.length > 4) throw new Error('Invalid Puzzle routes.');
+    const routed = q.routes.reduce((sum: Long, route: any) => {
+        const next = sum.add(Long.fromString(units(route.in)));
+        if (next.isNegative()) throw new Error('Route amount overflow.');
+        return next;
+    }, Long.ZERO) as Long;
+    const dust = Long.fromString(amountIn).subtract(routed);
+    if (dust.isNegative() || dust.greaterThan(q.routes.length - 1) || routed.isZero()) throw new Error('Puzzle routes do not spend the requested amount.');
+    const routedAmount = routed.toString();
+    validateQuoteRoutes(q, assetIn, assetOut, routedAmount);
     if (!Number.isFinite(q.priceImpact) || q.priceImpact < 0) throw new Error('Puzzle did not provide a valid price impact.');
     // Divide first; multiplication of a signed-64-bit token amount can overflow.
     const n = Long.fromString(expectedOut), scale = 10000 - slippageBps;
     const minOut = n.divide(10000).multiply(scale).add(n.modulo(10000).multiply(scale).divide(10000)).toString();
-    return {assetIn, assetOut, amountIn, expectedOut, minOut, priceImpact: q.priceImpact,
+    return {assetIn, assetOut, amountIn: routedAmount, roundingDust: dust.toString(), expectedOut, minOut, priceImpact: q.priceImpact,
         parameters: q.parameters, routes: q.routes, fetchedAt: Date.now(), slippageBps};
 }
 export function validateQuoteRoutes(q: any, assetIn: string, assetOut: string, amountIn: string): void {
