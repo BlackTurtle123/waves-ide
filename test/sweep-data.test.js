@@ -220,3 +220,35 @@ test('a selected staking protocol does not scan unrelated protocols or transacti
  }),/no longer available/);
  assert.equal(paths.length,4);
 });
+
+test('349 PUZZLE quote supports a limit-order hop without treating its order list as a pool address', async()=>{
+ const q=require('./fixtures/puzzle-349-quote.json'),puzzle='HEB8Qaw9xrWpWs8tHsiATYGBWDBtP2S7kcPALrMu43AS';
+ validateQuoteRoutes(q,puzzle,'WAVES','34900000000');
+ const {verifyQuoteLimitOrders,PUZZLE_LIMIT_ORDERS}=require('../src/sweep/data');
+ const exchange=q.routes[0].exchanges[1];
+ const entries=(status='active',from=exchange.from)=>[
+  {key:'order_15818_token0',value:'WAVES'},{key:'order_15818_token1',value:from},{key:'order_15818_status',value:status}
+ ];
+ await verifyQuoteLimitOrders(q,async path=>{assert(path.includes(PUZZLE_LIMIT_ORDERS));return entries();});
+ await assert.rejects(verifyQuoteLimitOrders(q,async()=>entries('cancelled')),/limit order changed/);
+ await assert.rejects(verifyQuoteLimitOrders(q,async()=>entries('active',puzzle)),/quoted assets/);
+ const original=global.fetch;
+ global.fetch=async url=>({ok:true,json:async()=>url.includes('/aggregator/calc?')?q:entries()});
+ try{
+  const quote=await getQuote(puzzle,'WAVES','34900000000',100);
+  const tx=quoteTemplate(quote);assert.equal(tx.payment[0].amount,'34900000000');assert.equal(tx.call.args[0].value,q.parameters);
+ }finally{global.fetch=original;}
+ for(const encoded of ['15818>1','15818>2606544515609:15818>1','15818>0','15818>-1','15818>9223372036854775808','15818>1>2','other>2606544515609']){
+  assert.throws(()=>validateQuoteRoutes({...q,parameters:q.parameters.replace('15818>2606544515609',encoded)},puzzle,'WAVES','34900000000'));
+ }
+ const changed=JSON.parse(JSON.stringify(q));changed.routes[0].exchanges[1].pool='unrelated';
+ assert.throws(()=>validateQuoteRoutes(changed,puzzle,'WAVES','34900000000'));
+});
+test('multiple limit orders must exactly total the displayed input and preserve the requested pair',()=>{
+ const q={routes:[{in:'100',exchanges:[{pool:publicKey+'-WAVES',type:'limit',from:publicKey,to:'WAVES',amountIn:'100'}]}],parameters:`12>60:34>40,limit,${publicKey},WAVES`};
+ q.parameters='100/'+q.parameters;
+ validateQuoteRoutes(q,publicKey,'WAVES','100');
+ assert.throws(()=>validateQuoteRoutes({...q,parameters:q.parameters.replace('34>40','34>41')},publicKey,'WAVES','100'));
+ assert.throws(()=>validateQuoteRoutes({...q,parameters:q.parameters.replace(',limit,',',wx,')},publicKey,'WAVES','100'));
+ assert.throws(()=>validateQuoteRoutes({...q,parameters:q.parameters.replace(',WAVES',','+recipient)},publicKey,'WAVES','100'));
+});

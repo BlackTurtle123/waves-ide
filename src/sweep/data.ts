@@ -11,6 +11,7 @@ export class NoPuzzleRoute extends Error {
     constructor(message: string) {super(message); Object.setPrototypeOf(this, NoPuzzleRoute.prototype);}
 }
 export const PUZZLE_AGGREGATOR = '3PGFHzVGT4NTigwCKP1NcwoXkodVZwvBuuU';
+export const PUZZLE_LIMIT_ORDERS = '3PFB6LJyShsCKEA1AU1U1WLbDazqyj6ZL9b';
 export const PUZZLE_STAKING = '3PFTbywqxtFfukX3HyT881g4iW5K4QL3FAS';
 export type Request = (path: string, body?: any) => Promise<any>;
 export interface Asset {id: string; name: string; decimals: number; balance: string; nft?: boolean; issuer?: string;}
@@ -479,6 +480,7 @@ export async function getQuote(assetIn: string, assetOut: string, amountIn: stri
     if (dust.isNegative() || dust.greaterThan(q.routes.length - 1) || routed.isZero()) throw new Error('Puzzle routes do not spend the requested amount.');
     const routedAmount = routed.toString();
     validateQuoteRoutes(q, assetIn, assetOut, routedAmount);
+    await verifyQuoteLimitOrders(q, request(signal));
     if (!Number.isFinite(q.priceImpact) || q.priceImpact < 0) throw new Error('Puzzle did not provide a valid price impact.');
     // Divide first; multiplication of a signed-64-bit token amount can overflow.
     const n = Long.fromString(expectedOut), scale = 10000 - slippageBps;
@@ -507,7 +509,18 @@ export function validateQuoteRoutes(q: any, assetIn: string, assetOut: string, a
             // Pepe's wire pool includes a deposit/withdraw/swap tag omitted from
             // the display route. Only tags implemented by the pinned aggregator
             // are accepted; pool, assets and amount must still match exactly.
-            const poolMatches = fields[0] === e.pool || e.type === 'pepe' && ['d', 'w', 's'].some(tag => fields[0] === e.pool + '-' + tag);
+            let poolMatches = fields[0] === e.pool || e.type === 'pepe' && ['d', 'w', 's'].some(tag => fields[0] === e.pool + '-' + tag);
+            // A limit hop displays FROM-TO, but the contract consumes a list
+            // of orderId>inputAmount pairs, not a pool address.
+            if (e.type === 'limit') {
+                const orders = limitOrders(fields[0]);
+                const sum = orders.reduce((total, order) => {
+                    const next = total.add(Long.fromString(order.amount));
+                    if (next.isNegative()) throw new Error('Limit order amount overflow.');
+                    return next;
+                }, Long.ZERO).toString();
+                poolMatches = e.pool === e.from + '-' + e.to && sum === units(e.amountIn) && (hop !== 0 || sum === input);
+            }
             if (fields.length !== 4 || !poolMatches || fields[1] !== e.type || fields[2] !== e.from || fields[3] !== e.to) throw new Error('Puzzle parameters do not match the displayed route.');
             previous = e.to;
         });
@@ -516,6 +529,40 @@ export function validateQuoteRoutes(q: any, assetIn: string, assetOut: string, a
     if (total.toString() !== units(amountIn)) throw new Error('Puzzle routes do not spend the requested amount.');
 
 }
+function limitOrders(encoded: string): {id: string; amount: string}[] {
+    const parts = encoded.split(':');
+    if (!parts.length || parts.length > 10) throw new Error('Invalid Puzzle limit-order count.');
+    const seen = new Set<string>();
+    return parts.map(part => {
+        const match = /^([1-9][0-9]*)>([1-9][0-9]*)$/.exec(part);
+        if (!match || seen.has(match[1])) throw new Error('Invalid Puzzle limit-order parameters.');
+        seen.add(match[1]);
+        return {id: match[1], amount: units(match[2])};
+    });
+}
+export async function verifyQuoteLimitOrders(q: any, req: Request = request()): Promise<void> {
+    const cached: {[id: string]: any} = {};
+    for (let index = 0; index < q.routes.length; index++) {
+        const hops = q.parameters.split('|')[index].split('/')[1].split(';');
+        for (let hop = 0; hop < q.routes[index].exchanges.length; hop++) {
+            const exchange = q.routes[index].exchanges[hop];
+            if (exchange.type !== 'limit') continue;
+            for (const order of limitOrders(hops[hop].split(',')[0])) {
+                if (!cached[order.id]) {
+                    const entries = list(await req('/addresses/data/' + PUZZLE_LIMIT_ORDERS + '?matches=' +
+                        encodeURIComponent('^order_' + order.id + '_(token0|token1|status)$')));
+                    cached[order.id] = {}; entries.forEach(e => cached[order.id][e.key] = e.value);
+                }
+                const data = cached[order.id], prefix = 'order_' + order.id + '_';
+                // Maker token0 is sold to the taker paying token1.
+                if (data[prefix + 'token1'] !== exchange.from || data[prefix + 'token0'] !== exchange.to || data[prefix + 'status'] !== 'active') {
+                    throw new Error('Puzzle limit order changed or does not match the quoted assets. Get a new quote.');
+                }
+            }
+        }
+    }
+}
+
 export function quoteTemplate(q: Quote, now = Date.now()): any {
     if (now - q.fetchedAt > 60000 || now < q.fetchedAt) throw new Error('Quote expired. Get a new Puzzle quote.');
     if (units(q.minOut) === '0') throw new Error('Minimum received must be positive.');

@@ -249,5 +249,12 @@ so a temporary outage cannot poison the rest of a range scan.
 
 Preparing an unlock refreshes balances and the selected protocol's current state.
 It does not rescan transaction history, NFT inventory, Wscan or unrelated pools.
-Full discovery remains available through **Refresh account**. Changed scripts,
+Full discovery remains available through **Full rescan (includes history)**. Changed scripts,
 removed positions and newly blocked withdrawals still prevent preparation.
+
+PUZZLE quotes can route through limit orders. Their wire pool field contains up to
+ten `orderId>amount` entries separated by colons; the display field is a token pair.
+Both representations are validated, order amounts must equal the hop input, and
+active order token directions are checked on chain. Regression coverage includes
+a live 349 PUZZLE quote. Bulk withdrawal draft export also uses targeted protocol
+checks rather than history discovery.

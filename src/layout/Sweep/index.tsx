@@ -68,7 +68,7 @@ export default function Sweep() {
         if (locked.current) return;
         locked.current = true; controller.current = new AbortController(); setBusy(true); setError('');
         try {await work(controller.current.signal);} catch (e) {if (mounted.current) setError(ledgerError(e));}
-        finally {locked.current = false; if (mounted.current) {setBusy(false); setStatus(''); setReports(old => old.map(r => r.scanStatus && r.scanStatus.startsWith('Scanning ') ? {...r, scanStatus: 'Protocol scan incomplete. Refresh account to retry; fetched balances are retained.'} : r));}}
+        finally {locked.current = false; if (mounted.current) {setBusy(false); setStatus(''); setReports(old => old.map(r => r.scanStatus && r.scanStatus.startsWith('Scanning ') ? {...r, scanStatus: 'Protocol scan incomplete. Use Full rescan to retry; fetched balances are retained.'} : r));}}
     };
     const scanAccounts = async (signal: AbortSignal, derive: (index: number) => Promise<LedgerAccount[]>) => {
         let count = 0, failures = 0; setScanErrors([]);
@@ -224,17 +224,21 @@ export default function Sweep() {
         const drafts: any[] = [], notices: any[] = [];
         for (const report of reports.filter(r => r.used)) {
             setStatus('Preparing unsigned exits for ' + report.account.address);
-            const fresh = await inspectAccount(report.account, signal, request(signal), historyPages); storeReport(fresh);
-            notices.push({address: fresh.account.address, issues: fresh.issues, positions: fresh.positions, ammPositions: fresh.ammPositions});
-            for (const action of fresh.actions) {
+            let fresh = report;
+            for (const prior of report.actions) {
                 try {
+                    setStatus('Rechecking ' + prior.title + ' for ' + report.account.address);
+                    const checked = await refreshExitAction(fresh, prior, signal, request(signal));
+                    fresh = checked.report; storeReport(fresh);
+                    const action = checked.action;
                     drafts.push({sender: fresh.account.address, ledgerIndex: fresh.account.index, title: action.title,
                         detail: action.detail, scriptChecks: action.checks, transaction: await prepare(fresh.account, action.tx, request(signal), action.checks)});
                 } catch (e) {
                     if (signal.aborted) throw e;
-                    notices.push({address: fresh.account.address, action: action.title, error: e.message});
+                    notices.push({address: fresh.account.address, action: prior.title, error: e.message});
                 }
             }
+            notices.push({address: fresh.account.address, issues: fresh.issues, positions: fresh.positions, ammPositions: fresh.ammPositions});
         }
         save({network: 'mainnet', createdAt: new Date().toISOString(),
             instructions: 'Unsigned snapshots only. Recheck each action before signing. Confirm each transaction, then refresh to discover dependent claims and updated amounts. Keep WAVES for all remaining fees. Never replay a submitted transaction.',
@@ -296,7 +300,8 @@ export default function Sweep() {
             </button>)}
         </aside><div>
             {active ? <>
-                <section className={styles.panel}><div className={styles.heading}><h2>2 · Unlock funds</h2><button disabled={busy} onClick={() => refresh(active)}>Refresh account</button></div>
+                <section className={styles.panel}><div className={styles.heading}><h2>2 · Unlock funds</h2><button disabled={busy} onClick={() => refresh(active)}>Full rescan (includes history)</button></div>
+                    <p>Prepare checks current balances and the selected protocol only. It does not scan transaction history.</p>
                     <Address value={active.account.address}/>{active.scanStatus && <p className={styles.warning}>{active.scanStatus}</p>}<small>Checked at block {active.height.toLocaleString()} · {new Date(active.scannedAt).toLocaleTimeString()}</small>
                     {active.actions.map(a => <div className={styles.item} key={a.id}><div><strong>{a.title}</strong><small>{a.detail}</small></div><button disabled={busy} onClick={() => exit(active, a)}>Prepare</button></div>)}
                     {!active.actions.length && <p>No supported exit is currently available. Check locked positions and protocol coverage below.</p>}
@@ -318,7 +323,7 @@ export default function Sweep() {
                     </details>
                 </section>
                 <section className={styles.panel}><div className={styles.heading}><h2>3 · Sell or transfer</h2><button disabled={busy} onClick={() => refreshBalances(active)}>Refresh token balances</button></div>
-                    <small>Token balances checked {active.balancesAt ? new Date(active.balancesAt).toLocaleTimeString() : 'during the account scan'}. This refresh skips protocol scans; use Refresh account for NFTs and withdrawal positions.</small><p>Refresh after every confirmed withdrawal. Keep WAVES for remaining claims and swaps; transfer the last WAVES only when finished.</p>
+                    <small>Token balances checked {active.balancesAt ? new Date(active.balancesAt).toLocaleTimeString() : 'during the account scan'}. This refresh skips protocol scans; use Full rescan for NFTs and all withdrawal positions.</small><p>Refresh after every confirmed withdrawal. Keep WAVES for remaining claims and swaps; transfer the last WAVES only when finished.</p>
                     <div className={styles.row}><label className={styles.wide}>Transfer destination<input value={recipient} disabled={busy} onChange={e => {setRecipient(e.target.value);setReview(undefined);}} placeholder="3P…"/></label>
                         <label>Keep WAVES for fees<input value={reserve} disabled={busy} onChange={e => {setReserve(e.target.value);setQuote(undefined);setReview(undefined);}}/></label></div>
                     <div className={styles.row}><label className={styles.wide}>Puzzle output asset<input value={output} disabled={busy} onChange={e => {setOutput(e.target.value);setQuote(undefined);setReview(undefined);}} placeholder="WAVES or asset ID"/></label>
