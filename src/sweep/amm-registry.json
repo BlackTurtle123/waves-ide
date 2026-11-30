@@ -1,5 +1,5 @@
 {
-  "reviewedAt": "2026-11-29",
+  "reviewedAt": "2026-11-30",
   "router": {
     "address": "3P4me2DmXjXs15zkcUGKrG4KdyFxQbLxNZu",
     "hash": "CNBqnGZLEX6okXnQ2h7Kq3CgQN1HPcPvQmDagw71vujg"
@@ -11,7 +11,8 @@
       "pause": true,
       "restricted": false,
       "router": false,
-      "closed": false
+      "closed": false,
+      "puzzleRouterMode": "allowlist"
     },
     {
       "hash": "4L1axKKpvQVZHUrqQNTQUmWgGJNAUFmMxLQbUJV3NENz",
@@ -19,7 +20,8 @@
       "pause": true,
       "restricted": false,
       "router": false,
-      "closed": false
+      "closed": false,
+      "puzzleRouterMode": "allowlist"
     },
     {
       "hash": "6Gcd9fc2D5gNPVBNfsnc8xSgDxycEQgiGsQAwmZhuBqa",
@@ -27,7 +29,8 @@
       "pause": false,
       "restricted": false,
       "router": false,
-      "closed": false
+      "closed": false,
+      "puzzleRouterMode": "origin"
     },
     {
       "hash": "Eqw8p9iMtueH4ZuYtNbtUdwGE8JGBkuPAFUJMgv7izKb",
@@ -35,7 +38,8 @@
       "pause": false,
       "restricted": false,
       "router": false,
-      "closed": false
+      "closed": false,
+      "puzzleRouterMode": "origin"
     },
     {
       "hash": "GfKY9CgHMnhbRjaCaebghSpB93XsHwgTMtJWkajrqkNS",
@@ -43,7 +47,8 @@
       "pause": false,
       "restricted": true,
       "router": false,
-      "closed": false
+      "closed": false,
+      "puzzleRouterMode": "origin"
     },
     {
       "hash": "74zspgYhngxa7qZ4ruKZPmvSQ1X1fX8vBykjMLtcwB3w",
@@ -51,7 +56,8 @@
       "pause": true,
       "restricted": false,
       "router": false,
-      "closed": false
+      "closed": false,
+      "puzzleRouterMode": "allowlist"
     },
     {
       "hash": "4jMqxKg6MiPHxTeu58oiWquarQu3CpzivjqGQjUVJr1R",
@@ -59,7 +65,8 @@
       "pause": true,
       "restricted": false,
       "router": false,
-      "closed": false
+      "closed": false,
+      "puzzleRouterMode": "origin"
     },
     {
       "hash": "59uTeiuWMDWZqgMQSjB8BnDLnVAsYVu1wedGzCHokSEG",
@@ -67,7 +74,8 @@
       "pause": true,
       "restricted": false,
       "router": false,
-      "closed": false
+      "closed": false,
+      "puzzleRouterMode": "origin"
     },
     {
       "hash": "HDznSzyRtHWmm6cjWttjD8wSK7ovPQZYhrrdjvx535J3",
@@ -75,7 +83,8 @@
       "pause": false,
       "restricted": false,
       "router": false,
-      "closed": false
+      "closed": false,
+      "puzzleRouterMode": "origin"
     },
     {
       "hash": "89jszeXSW7zAQuswrjrFxhzKCaFzMZ4wnx8bX2GXcKXG",
@@ -83,7 +92,8 @@
       "pause": false,
       "restricted": false,
       "router": false,
-      "closed": false
+      "closed": false,
+      "puzzleRouterMode": "origin"
     },
     {
       "hash": "Dy8LYe6JmpTjHthaTeVRzhUxJ5vhJrTU3EWdVvJ8e65",
@@ -91,7 +101,8 @@
       "pause": false,
       "restricted": false,
       "router": false,
-      "closed": false
+      "closed": false,
+      "puzzleRouterMode": "origin"
     },
     {
       "hash": "9ydGh5FWfuQpFXpGRbrhvDjXP65Ut4KjFeGbrr1Qdk91",
@@ -99,7 +110,8 @@
       "pause": false,
       "restricted": false,
       "router": false,
-      "closed": false
+      "closed": false,
+      "puzzleRouterMode": "origin"
     },
     {
       "hash": "4uS1NXXxY5mKkHpBZByhuaZ4HTEANESpWgbmHjk1vVvo",
@@ -107,7 +119,8 @@
       "pause": false,
       "restricted": false,
       "router": false,
-      "closed": false
+      "closed": false,
+      "puzzleRouterMode": "origin"
     },
     {
       "hash": "8MQYxUU2saSWYAe3CTrTjY3YSkgsSqWtpTgWK8JkWqzN",
@@ -115,7 +128,8 @@
       "pause": false,
       "restricted": false,
       "router": false,
-      "closed": true
+      "closed": true,
+      "puzzleRouterMode": "none"
     },
     {
       "hash": "9P4tArq9akmyVDEGWGn1nsMmf1yPJ3cQp8Ld9EZdHUJ1",
@@ -123,7 +137,8 @@
       "pause": true,
       "restricted": false,
       "router": false,
-      "closed": false
+      "closed": false,
+      "puzzleRouterMode": "origin"
     },
     {
       "hash": "ELmJ7kEixThuQyFAFDYoD6jXxyWd6qaW5qg65TdCmxrd",
@@ -131,7 +146,8 @@
       "pause": false,
       "restricted": false,
       "router": true,
-      "closed": false
+      "closed": false,
+      "puzzleRouterMode": "none"
     },
     {
       "hash": "CweB4dP3nzQCSjZQrf4V2SYaAQskU71msj5GkbE74wy8",
@@ -139,7 +155,8 @@
       "pause": false,
       "restricted": false,
       "router": false,
-      "closed": true
+      "closed": true,
+      "puzzleRouterMode": "none"
     },
     {
       "hash": "2ZB9eQdFmR8ttmMRu2axxeRRbMweVpjdT6fodeFtMXLY",
@@ -147,7 +164,8 @@
       "pause": false,
       "restricted": false,
       "router": false,
-      "closed": true
+      "closed": true,
+      "puzzleRouterMode": "none"
     },
     {
       "hash": "Ckw9drpPf4qwCMjXDxituYEkgUpZuW3XVWAcnzsWJzsa",
@@ -155,7 +173,12 @@
       "pause": false,
       "restricted": false,
       "router": false,
-      "closed": true
+      "closed": true,
+      "puzzleRouterMode": "none"
     }
-  ]
+  ],
+  "puzzleRouter": {
+    "address": "3PR1Qvi9mHT35SwWEkLSqqE2L8thiPLdVWU",
+    "hash": "7JHoD7YrZXMhJ4eWPfQAvwprdrsw81zCfKaDfnQMzeAU"
+  }
 }

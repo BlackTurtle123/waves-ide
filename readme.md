@@ -156,7 +156,7 @@ Ledger discovery/signing remains a required manual acceptance check.
 | WAVES | Cancel native outgoing leases; contract leases need their own adapter |
 | PWR | Mother rewards, Mother/child exit, pre-start undoCommit, matured withdrawal claims |
 | PUZZLE | Classic staking withdrawal/rewards, respecting global and address caps |
-| Puzzle / Arkimals AMMs | Discover wallet and staked LP from the live catalog, Arkimals oracle, token issuers and historical/indexed contracts; reviewed scripts enable unstake/claim followed by LP redemption. Arkimals CF AMM uses its router; paused, closed and incident-restricted pools remain visible |
+| Puzzle / Arkimals AMMs | Discover wallet and staked LP from the live catalog, Arkimals oracle, token issuers and historical/indexed contracts; reviewed Puzzle and Arkimals routers enable one-transaction unstake and redemption; wallet LP has a Redeem LP action; paused, closed and incident-restricted pools remain visible |
 | AXLY / PETE | Token exits and reward claims; PETE NFT exits |
 | UNIT0 | Exit after unlock height and configuration checks |
 | SWOP | Reward claim and available stake exit; voting/launchpad locks remain visible |
@@ -232,10 +232,32 @@ both sources are retained, without discrepancy flags or a claim of completeness.
 The catalog snapshot is a fallback, not a static allowlist of discoverable pools.
 During a range scan, each pool's LP data is fetched for up to 50 accounts together;
 preparation and signing always re-read current state and contract fingerprints.
-Pool semantics were reviewed from deployed decompilations on 2026-11-29, including
-the Arkimals router's `(pool, amount)` argument order and the native pool's 10%
-incident safeguard. The safeguard compares the whole stake and cannot be bypassed
-by preparing smaller withdrawals.
+Pool and router semantics were reviewed from deployed decompilations on 2026-11-30.
+Staked LP uses **Unstake & redeem**: one invocation unstakes, claims rewards and
+redeems into underlying assets returned to the original sender. Puzzle's router
+`3PR1Qvi9mHT35SwWEkLSqqE2L8thiPLdVWU` takes `(amount, pool)`; Arkimals' router
+`3P4me2DmXjXs15zkcUGKrG4KdyFxQbLxNZu` takes `(pool, amount)`. These routes have
+no attached payments. `amm-registry.json` records reviewed hashes and whether
+a pool recognizes the original caller directly or requires a Layer 2 allowlist.
+Puzzle exits verify that allowlist, router hash, router pause and pool approval.
+Unknown or changed contracts cannot generate atomic exits. An unavailable router
+does not disable independently verified direct redemption of wallet-held LP.
+
+**Redeem LP** appears on the pool and wallet-token rows when direct redemption is
+supported. **Refresh pool**, action preparation and post-confirmation refresh
+read balances and only the selected pool, without scanning transaction history.
+Pools that explicitly close redemption can only return LP; this is labelled
+**Unstake LP only**. The mandatory Arkimals router does not expose a separate
+wallet-LP redemption route. Its native pool's 10% incident safeguard compares
+the whole stake and cannot be bypassed by preparing smaller withdrawals.
+
+The Official TurtleNetwork Pool `3PGrVrSf8TCqCp5JTqzybSAT8XRE6y4DX1o` was
+specifically paused on-chain on 2026-11-30: controller
+`3PEpv9hRFWEEBU22WRnLsw1bH4YGtcU728o` had `is_shutdown=false` and
+`poolShutdown_3PGrVrSf8TCqCp5JTqzybSAT8XRE6y4DX1o=true`. Its contract checks
+this for unstaking, redemption and reward claims, including routed calls.
+Sweep shows the specific cause and controller link; Refresh pool rechecks it.
+
 
 Puzzle split-route rounding is bounded to at most one base unit per extra route.
 The transaction pays only the exact encoded route total; leftover input stays in

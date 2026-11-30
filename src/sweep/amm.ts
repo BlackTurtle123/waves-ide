@@ -7,7 +7,7 @@ import registry from './amm-registry.json';
 import savedPools from './amm-pools.json';
 
 export interface ScriptCheck {address: string; hash: string;}
-export interface AmmPosition {address: string; name: string; staked: string; wallet: string; lp: string; decimals: number; status: string;}
+export interface AmmPosition {address: string; name: string; staked: string; wallet: string; lp: string; decimals: number; status: string; pauseController?: string;}
 export interface Pool {address: string; name: string;}
 const ORACLE = '3PJgZ6AK1WVCpdCmEZpesHmaKvrQDdXG5og';
 let catalog: {at: number; pools: Pool[]} | undefined;
@@ -86,17 +86,32 @@ export async function inspectAmm(user: string, assets: Asset[], req: Request, si
                 position.decimals = details.decimals;
                 const checks: ScriptCheck[] = [{address: pool.address, hash}];
                 const invoke = (dApp: string, name: string, args: any[] = [], payment: any[] = []) => ({type: 16, version: 2, dApp, call: {function: name, args}, payment});
-                const add = (kind: string, title: string, detail: string, tx: any) => actions.push({id: `amm:${pool.address}:${kind}`, title: `${title} · ${pool.name}`, detail, tx, checks: checks.slice()});
+                const add = (kind: string, title: string, detail: string, tx: any, scriptChecks = checks) => actions.push({id: `amm:${pool.address}:${kind}`, title: `${title} · ${pool.name}`, detail, tx, checks: scriptChecks.slice()});
                 if (rule.pause) {
                     const paused = evaluationValue((await req('/utils/script/evaluate/' + pool.address, {expr: 'isShutdown()'})).result);
                     if (typeof paused !== 'boolean') throw new Error('Unexpected AMM pause state.');
-                    if (paused) {position.status = 'The pool has paused withdrawals and claims.'; continue;}
+                    if (paused) {
+                        position.status = 'The pool is paused on-chain: unstaking, LP redemption and reward claims are blocked.';
+                        // isShutdown is authoritative. Explain the controller flag when
+                        // this reviewed contract exposes it; a failed explanation must
+                        // never turn a paused pool into an actionable withdrawal.
+                        try {
+                            const controller = evaluationValue((await req('/utils/script/evaluate/' + pool.address, {expr: 'shutdownAddressStr'})).result);
+                            if (validAddress(controller)) {
+                                const flags = await req(`/addresses/data/${controller}?matches=${encodeURIComponent('^(is_shutdown|poolShutdown_' + pool.address + ')$')}`);
+                                position.pauseController = controller;
+                                if (flags.some((e: any) => e.key === 'is_shutdown' && e.value === true)) position.status = 'The controller has globally paused pools. Unstaking, LP redemption and reward claims are blocked on-chain.';
+                                else if (flags.some((e: any) => e.key === 'poolShutdown_' + pool.address && e.value === true)) position.status = 'The controller has paused this specific pool. Unstaking, LP redemption and reward claims are blocked on-chain.';
+                            }
+                        } catch (e) {checkStopped();}
+                        continue;
+                    }
                 }
                 const restricted = rule.restricted && Long.fromString(staked).greaterThan(Long.fromString(units(data.global_indexStaked)).divide(10));
                 position.status = rule.closed ? 'The contract currently blocks LP redemption. Unstaking returns LP tokens only.'
                     : restricted ? 'On-chain safeguard blocks unstaking when your stake exceeds 10% of total staked LP. Smaller requests do not bypass it.'
                     : rule.router ? 'Staked LP exits through the Arkimals router. Wallet-held LP needs a separate reviewed route.'
-                    : 'Unstake to claim rewards and receive LP, then refresh to redeem LP for the underlying assets.';
+                    : 'Redeem LP for the underlying pool assets.';
                 if (staked !== '0' && !restricted) {
                     if (rule.router) {
                         const router = evaluationValue((await req('/utils/script/evaluate/' + pool.address, {expr: 'getLayer2Account()'})).result);
@@ -104,10 +119,36 @@ export async function inspectAmm(user: string, assets: Asset[], req: Request, si
                         checks.push(registry.router); await verifyAmmScripts([registry.router], req);
                         const allowed = evaluationValue((await req('/utils/script/evaluate/' + router, {expr: `convertStringIntoAmm("${pool.address}")`})).result);
                         if (allowed !== pool.address) throw new Error('Arkimals router no longer supports this pool.');
-                        add('exit', 'Unstake and redeem', `${formatUnits(staked, details.decimals)} LP · claims rewards and returns underlying assets`,
+                        add('exit', 'Unstake & redeem', `${formatUnits(staked, details.decimals)} LP · one transaction returns underlying assets and claims rewards`,
                             invoke(router, 'unstakeAndRedeemIndex', [{type: 'string', value: pool.address}, {type: 'integer', value: staked}]));
-                    } else add('unstake', 'Unstake LP and claim rewards', `${formatUnits(staked, details.decimals)} LP · confirm, then refresh for redemption`,
-                        invoke(pool.address, 'unstakeIndex', [{type: 'integer', value: staked}]));
+                    } else if (rule.closed) {
+                        add('unstake', 'Unstake LP only', `${formatUnits(staked, details.decimals)} LP · redemption is blocked by the pool contract`,
+                            invoke(pool.address, 'unstakeIndex', [{type: 'integer', value: staked}]));
+                    } else {
+                        // Reviewed pools either use originCaller directly or accept
+                        // an explicitly configured Layer 2 caller. Puzzle's argument
+                        // order differs from the Arkimals router above.
+                        try {
+                            if (rule.puzzleRouterMode !== 'origin' && rule.puzzleRouterMode !== 'allowlist') throw new Error('No reviewed atomic redemption route for this pool.');
+                            const router = registry.puzzleRouter;
+                            await verifyAmmScripts([router], req);
+                            if (rule.puzzleRouterMode === 'allowlist') {
+                                const allowed = evaluationValue((await req('/utils/script/evaluate/' + pool.address, {expr: 'layer2Addresses'})).result);
+                                if (typeof allowed !== 'string' || !allowed.split(',').includes(router.address)) throw new Error('The pool does not authorize the reviewed Puzzle router.');
+                            }
+                            const paused = evaluationValue((await req('/utils/script/evaluate/' + router.address, {expr: 'isShutdown()'})).result);
+                            if (paused !== false) throw new Error('Puzzle router is paused or its status could not be verified.');
+                            const allowed = evaluationValue((await req('/utils/script/evaluate/' + router.address, {expr: `poolWhitelisted("${pool.address}")`})).result);
+                            if (allowed !== true) throw new Error('Puzzle router does not approve this pool.');
+                            add('exit', 'Unstake & redeem', `${formatUnits(staked, details.decimals)} LP · one transaction returns underlying assets and claims rewards`,
+                                invoke(router.address, 'unstakeAndRedeemIndex', [{type: 'integer', value: staked}, {type: 'string', value: pool.address}]), [...checks, router]);
+                            position.status = 'Unstake & redeem returns underlying assets and claims rewards in one transaction.';
+                        } catch (e) {
+                            checkStopped();
+                            position.status = 'Staked LP cannot currently be redeemed in one transaction: ' + e.message;
+                            notes.push(`${pool.name} (${pool.address}): ${e.message}`);
+                        }
+                    }
                 }
                 if (position.wallet !== '0' && !rule.closed && !rule.router) add('redeem', 'Redeem wallet LP', `${formatUnits(position.wallet, details.decimals)} LP → underlying pool assets`,
                     invoke(pool.address, 'redeemIndex', [{type: 'boolean', value: true}], [{assetId: lp, amount: position.wallet}]));

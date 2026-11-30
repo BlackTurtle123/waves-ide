@@ -2,14 +2,14 @@ import React, {useEffect, useRef, useState} from 'react';
 import {Link} from 'react-router-dom';
 import {ledgerConnection, ledgerError, ledgerUnavailableReason} from '../../utils/ledger';
 import {AccountReport, Asset, ExitAction, Quote, formatUnits, getQuote, inspectAccount, json, minus, prepare,
-    prepareTransfer, quoteTemplate, request, refreshExitAction, refreshTokenBalances, scanRange, units} from '../../sweep/data';
+    prepareTransfer, quoteTemplate, request, refreshExitAction, refreshAmmPosition, refreshTokenBalances, scanRange, units} from '../../sweep/data';
 import styles from './styles.less';
 import {verifyProtocol} from '../../sweep/protocols';
 import {checkAssetQuotes, QuoteCheck, visibleForQuoteFilter} from '../../sweep/quotes';
 import Long from 'long';
 import {LedgerAccount} from '../../utils/ledger.transaction';
 import {discoveredIndexedPositions} from '../../sweep/reconcile';
-import {ScriptCheck, verifyAmmScripts, ammScanRequest} from '../../sweep/amm';
+import {Pool, ScriptCheck, verifyAmmScripts, ammScanRequest} from '../../sweep/amm';
 
 const explorer = (value: string) => 'https://w8.io/' + value;
 function Address({value}: {value: string}) {return <a className={styles.address} href={explorer(value)} target="_blank" rel="noopener noreferrer">{value}</a>;}
@@ -22,7 +22,7 @@ function reserveUnits(text: string): string {
     const [whole, fraction = ''] = text.split('.');
     return units((whole + fraction.padEnd(8, '0')).replace(/^0+(?=\d)/, ''));
 }
-interface Review {report: AccountReport; title: string; tx: any; quote?: Quote; signed?: any; checks?: ScriptCheck[];}
+interface Review {report: AccountReport; title: string; tx: any; quote?: Quote; signed?: any; checks?: ScriptCheck[]; pool?: Pool;}
 
 export default function Sweep() {
     const reviewPanel = useRef<HTMLElement | null>(null);
@@ -128,13 +128,18 @@ export default function Sweep() {
         setStatus('Refreshing token balances directly from the node…'); setQuote(undefined); setReview(undefined);
         storeReport(await refreshTokenBalances(report, request(signal)));
     });
+    const refreshPool = (report: AccountReport, pool: Pool) => run(async signal => {
+        setStatus('Refreshing balances and this pool only…'); setQuote(undefined); setReview(undefined);
+        storeReport(await refreshAmmPosition(report, pool, signal));
+    });
     const exit = (report: AccountReport, action: ExitAction) => run(async signal => {
         setStatus('Rechecking the position before preparing…'); setReview(undefined);
         const req = request(signal);
         const {report: fresh, action: current} = await refreshExitAction(report, action, signal, req);
         storeReport(fresh);
         const tx = await prepare(fresh.account, current.tx, request(signal), current.checks);
-        setReview({report: fresh, title: current.title + ' · ' + current.detail, tx, checks: current.checks});
+        const pool = fresh.ammPositions.find(p => current.id.startsWith('amm:' + p.address + ':'));
+        setReview({report: fresh, title: current.title + ' · ' + current.detail, tx, checks: current.checks, pool});
     });
     const transfer = (report: AccountReport, asset: Asset) => run(async signal => {
         setStatus('Checking current balance and transfer fee…'); setReview(undefined);
@@ -216,7 +221,7 @@ export default function Sweep() {
             const failed = confirmed.applicationStatus === 'script_execution_failed';
             setReceipts(old => old.map(r => r.id === result.id ? {...r, status: failed ? 'Failed on chain — inspect before retrying' : 'Confirmed at block ' + confirmed.height} : r));
             setStatus('Refreshing balances after confirmation…');
-            storeReport(await refreshTokenBalances(review.report, req));
+            storeReport(review.pool ? await refreshAmmPosition(review.report, review.pool, signal, req) : await refreshTokenBalances(review.report, req));
             return;
         }
     });
@@ -303,14 +308,18 @@ export default function Sweep() {
                 <section className={styles.panel}><div className={styles.heading}><h2>2 · Unlock funds</h2><button disabled={busy} onClick={() => refresh(active)}>Full rescan (includes history)</button></div>
                     <p>Prepare checks current balances and the selected protocol only. It does not scan transaction history.</p>
                     <Address value={active.account.address}/>{active.scanStatus && <p className={styles.warning}>{active.scanStatus}</p>}<small>Checked at block {active.height.toLocaleString()} · {new Date(active.scannedAt).toLocaleTimeString()}</small>
-                    {active.actions.map(a => <div className={styles.item} key={a.id}><div><strong>{a.title}</strong><small>{a.detail}</small></div><button disabled={busy} onClick={() => exit(active, a)}>Prepare</button></div>)}
+                    {active.actions.filter(a => !a.id.startsWith('amm:')).map(a => <div className={styles.item} key={a.id}><div><strong>{a.title}</strong><small>{a.detail}</small></div><button disabled={busy} onClick={() => exit(active, a)}>Prepare</button></div>)}
                     {!active.actions.length && <p>No supported exit is currently available. Check locked positions and protocol coverage below.</p>}
                     {active.positions.map(p => <div key={p.dao} className={styles.item}><div><strong>{p.name}</strong><small>{p.status}</small>
                         <span>{formatUnits(p.committed)} committed · {formatUnits(p.withdrawing)} withdrawing</span>
                         {p.withdrawHeight !== undefined && <small>Claim at block {p.withdrawHeight.toLocaleString()}</small>}</div></div>)}
                     {active.ammPositions.map(p => <div key={p.address} className={styles.item}><div><strong>{p.name}</strong>
                         <small>{formatUnits(p.staked, p.decimals)} LP staked · {formatUnits(p.wallet, p.decimals)} LP in wallet</small>
-                        <small>{p.status}</small><Address value={p.address}/></div></div>)}
+                        <small>{p.status}</small><Address value={p.address}/>
+                        {p.pauseController && <small>Pause controller: <Address value={p.pauseController}/></small>}</div>
+                        <div className={styles.row}>{active.actions.filter(a => a.id.startsWith('amm:' + p.address + ':')).map(a =>
+                            <button disabled={busy} key={a.id} onClick={() => exit(active, a)}>{a.id.endsWith(':exit') ? 'Unstake & redeem' : a.id.endsWith(':redeem') ? 'Redeem LP' : a.id.endsWith(':claim') ? 'Claim rewards' : 'Unstake LP only'}</button>)}
+                            <button disabled={busy} onClick={() => refreshPool(active, p)}>Refresh pool</button></div></div>)}
                     {active.locked.filter(p => !active.ammPositions.some(a => a.lp === p.assetId) && !p.name.startsWith('PWR')).map((p, i) => <div className={styles.item} key={'locked:' + i}><div><strong>{p.name}</strong><small>{formatUnits(p.amount, p.decimals)} held in protocol</small></div></div>)}
                     {discoveredIndexedPositions(active).map((p, i) => <div className={styles.item} key={'indexed:' + i}><div><strong>{p.name}</strong><small>{p.amount} · {p.kind} · reported by Wscan</small><small>Discovery reference; may include positions listed above. Available withdrawal actions use current on-chain amounts.</small></div></div>)}
                     <details open><summary>Protocol coverage · {active.issues.length} coverage notices</summary>
@@ -343,6 +352,8 @@ export default function Sweep() {
                         <div><strong>{a.name}{a.nft ? ' · NFT' : ''}</strong><small>{a.id}</small><span>{formatUnits(a.balance, a.decimals)}</span>
                             {quoteChecks[a.id] && <small>{quoteChecks[a.id].status === 'quoted' ? `Quote: ${formatUnits((quoteChecks[a.id] as {status: 'quoted'; quote: Quote}).quote.expectedOut, quoteOutput.decimals)} ${quoteOutput.name}` : (quoteChecks[a.id] as {message: string}).message}</small>}</div>
                         <div className={styles.row}><button disabled={busy || a.nft || a.id === output.trim()} onClick={() => quoteAsset(active, a)}>Puzzle quote</button>
+                            {active.actions.filter(action => action.id.endsWith(':redeem') && active.ammPositions.some(p => p.lp === a.id && action.id === 'amm:' + p.address + ':redeem')).map(action =>
+                                <button disabled={busy} key={action.id} onClick={() => exit(active, action)}>Redeem LP</button>)}
                             <button disabled={busy || !recipient.trim()} onClick={() => transfer(active, a)}>Transfer</button></div></div>)}
                     {quote && quote.address === active.account.address && <div className={styles.quote} ref={quotePanel}>
                         <h3>Puzzle Swap quote</h3><p>{formatUnits(quote.value.amountIn, quote.asset.decimals)} {quote.asset.name} → <strong>{formatUnits(quote.value.expectedOut, quote.outDecimals)} {quote.outName}</strong></p>

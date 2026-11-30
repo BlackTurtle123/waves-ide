@@ -353,6 +353,21 @@ export async function inspectAccount(account: AccountReport['account'], signal?:
     return report;
 }
 
+// Refresh a known pool after unstaking so newly received LP can be redeemed
+// without a full account scan or an obsolete unstake action remaining available.
+export async function refreshAmmPosition(report: AccountReport, pool: {address: string; name: string}, signal?: AbortSignal,
+    req: Request = request(signal)): Promise<AccountReport> {
+    checkAbort(signal);
+    const fresh = await refreshTokenBalances(report, req);
+    const amm = await inspectAmm(report.account.address, fresh.assets, req, signal, [pool]);
+    checkAbort(signal);
+    return {...fresh, actions: [...fresh.actions.filter(a => !a.id.startsWith('amm:' + pool.address + ':')), ...amm.actions],
+        ammPositions: [...fresh.ammPositions.filter(p => p.address !== pool.address), ...amm.positions],
+        locked: [...fresh.locked.filter(p => p.protocol !== pool.address), ...amm.positions.filter(p => p.staked !== '0').map(p =>
+            ({assetId: p.lp, name: p.name + ' LP', amount: p.staked, decimals: p.decimals, protocol: p.address}))],
+        issues: [...fresh.issues, ...amm.notes]};
+}
+
 // Recheck only the action's live protocol state; discovery history is unrelated
 // to preparing an already discovered withdrawal.
 export async function refreshExitAction(report: AccountReport, action: ExitAction, signal?: AbortSignal,
