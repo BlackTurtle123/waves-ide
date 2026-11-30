@@ -259,6 +259,11 @@ this for unstaking, redemption and reward claims, including routed calls.
 Sweep shows the specific cause and controller link; Refresh pool rechecks it.
 
 
+The Puzzle output selector offers WAVES, USDT-ETH-PPT (on-chain name
+USDT-ERC20-PPT, asset `9wc3LXNA4TEBsXyKtoLE9mrbDD7WMHXvXrCjZvabLAsi`)
+and custom asset IDs. Output decimals are read from the node; Ethereum USDT
+uses 6 decimals. Changing output clears previous quotes and unsigned reviews.
+
 Puzzle split-route rounding is bounded to at most one base unit per extra route.
 The transaction pays only the exact encoded route total; leftover input stays in
 the wallet and is displayed as rounding dust, never sent as an unexplained excess.

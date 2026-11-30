@@ -12,6 +12,8 @@ import {discoveredIndexedPositions} from '../../sweep/reconcile';
 import {Pool, ScriptCheck, verifyAmmScripts, ammScanRequest} from '../../sweep/amm';
 
 const explorer = (value: string) => 'https://w8.io/' + value;
+// Ethereum USDT issued by PepeTeam; its on-chain name is USDT-ERC20-PPT.
+const USDT_ETH_PPT = '9wc3LXNA4TEBsXyKtoLE9mrbDD7WMHXvXrCjZvabLAsi';
 function Address({value}: {value: string}) {return <a className={styles.address} href={explorer(value)} target="_blank" rel="noopener noreferrer">{value}</a>;}
 function save(value: any, name: string) {
     const url = URL.createObjectURL(new Blob([JSON.stringify(value, null, 2)], {type: 'application/json'}));
@@ -335,7 +337,12 @@ export default function Sweep() {
                     <small>Token balances checked {active.balancesAt ? new Date(active.balancesAt).toLocaleTimeString() : 'during the account scan'}. This refresh skips protocol scans; use Full rescan for NFTs and all withdrawal positions.</small><p>Refresh after every confirmed withdrawal. Keep WAVES for remaining claims and swaps; transfer the last WAVES only when finished.</p>
                     <div className={styles.row}><label className={styles.wide}>Transfer destination<input value={recipient} disabled={busy} onChange={e => {setRecipient(e.target.value);setReview(undefined);}} placeholder="3P…"/></label>
                         <label>Keep WAVES for fees<input value={reserve} disabled={busy} onChange={e => {setReserve(e.target.value);setQuote(undefined);setReview(undefined);}}/></label></div>
-                    <div className={styles.row}><label className={styles.wide}>Puzzle output asset<input value={output} disabled={busy} onChange={e => {setOutput(e.target.value);setQuote(undefined);setReview(undefined);}} placeholder="WAVES or asset ID"/></label>
+                    <div className={styles.row}><label className={styles.wide}>Puzzle output asset<select value={output === 'WAVES' || output === USDT_ETH_PPT ? output : 'custom'} disabled={busy}
+                        onChange={e => {setOutput(e.target.value === 'custom' ? '' : e.target.value);setQuote(undefined);setReview(undefined);}}>
+                        <option value="WAVES">WAVES</option><option value={USDT_ETH_PPT}>USDT-ETH-PPT (USDT-ERC20-PPT)</option><option value="custom">Custom asset ID</option>
+                    </select></label>
+                        {output !== 'WAVES' && output !== USDT_ETH_PPT && <label className={styles.wide}>Custom output asset ID<input value={output} disabled={busy}
+                            onChange={e => {setOutput(e.target.value);setQuote(undefined);setReview(undefined);}} placeholder="Waves asset ID"/></label>}
                         <label>Slippage %<input type="number" min="0" max="5" step="0.1" value={slippage} disabled={busy} onChange={e => {setSlippage(e.target.value);setQuote(undefined);setReview(undefined);}}/></label></div>
                     <div className={styles.row}><label><input type="checkbox" checked={hideUnquoted} disabled={busy} onChange={e => {setHideUnquoted(e.target.checked); if (e.target.checked) checkQuotes();}}/> Hide assets without a swap quote</label>
                         <button disabled={busy} onClick={checkQuotes}>Recheck quotes</button></div>
