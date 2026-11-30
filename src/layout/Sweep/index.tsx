@@ -5,7 +5,7 @@ import {AccountReport, Asset, ExitAction, Quote, formatUnits, getQuote, inspectA
     prepareTransfer, quoteTemplate, request, refreshExitAction, refreshAmmPosition, refreshTokenBalances, scanRange, units} from '../../sweep/data';
 import styles from './styles.less';
 import {verifyProtocol} from '../../sweep/protocols';
-import {checkAssetQuotes, QuoteCheck, visibleForQuoteFilter} from '../../sweep/quotes';
+import {checkAssetQuotes, QuoteCache, QuoteInventory, quoteCacheKey, cachedQuoteChecks, changedQuoteAssets, visibleForQuoteFilter} from '../../sweep/quotes';
 import Long from 'long';
 import {LedgerAccount} from '../../utils/ledger.transaction';
 import {discoveredIndexedPositions} from '../../sweep/reconcile';
@@ -50,10 +50,15 @@ export default function Sweep() {
     const [showEmpty, setShowEmpty] = useState(false);
     const [historyPages, setHistoryPages] = useState(20);
     const [hideUnquoted, setHideUnquoted] = useState(false);
-    const [quoteChecks, setQuoteChecks] = useState<{[asset: string]: QuoteCheck}>({});
-    const [quoteOutput, setQuoteOutput] = useState({name: 'WAVES', decimals: 8});
+    const [quoteCache, setQuoteCache] = useState<QuoteCache>({});
+    const [quoteOutputs, setQuoteOutputs] = useState<{[asset: string]: {name: string; decimals: number}}>({WAVES: {name: 'WAVES', decimals: 8}});
     const active = reports.find(r => r.account.address === selected);
-    useEffect(() => {setHideUnquoted(false);setQuoteChecks({});}, [active, output, reserve, slippage]);
+    const quoteInventory: QuoteInventory | undefined = active && {assets: active.assets,
+        context: {address: active.account.address, available: active.available, output: output.trim(), reserve, slippage}};
+    const quoteChecks = quoteInventory ? cachedQuoteChecks(quoteInventory, quoteCache) : {};
+    const quoteOutput = quoteOutputs[output.trim()] || {name: output.trim(), decimals: 8};
+    const priorQuoteInventory = useRef<QuoteInventory>();
+    const pendingQuoteIds = useRef<string[]>([]);
     useEffect(() => {if (review) reviewPanel.current?.scrollIntoView({behavior: 'smooth', block: 'start'});}, [review]);
     useEffect(() => {if (quote) quotePanel.current?.scrollIntoView({behavior: 'smooth', block: 'center'});}, [quote]);
     const controller = useRef<AbortController>();
@@ -168,12 +173,12 @@ export default function Sweep() {
         else minus(units((await req(`/assets/balance/${active.account.address}/${q.assetIn}`)).balance), q.amountIn);
         setReview({report: active, title: `Swap ${formatUnits(q.amountIn, quote.asset.decimals)} ${quote.asset.name} → ${quote.outName}`, tx, quote: q});
     });
-    const checkQuotes = () => run(async signal => {
-        if (!active) return;
+    const checkQuotes = (force = true, assetIds?: string[]) => run(async signal => {
+        if (!active || !quoteInventory) return;
         const outId = output.trim(); const req = request(signal);
         const details = outId === 'WAVES' ? {name: 'WAVES', decimals: 8} : await req('/assets/details/' + encodeURIComponent(outId));
-        setQuoteOutput(details); setQuoteChecks({});
-        const ranked = active.assets.slice().sort((a, b) => {
+        setQuoteOutputs(old => ({...old, [outId]: details}));
+        const ranked = active.assets.filter(a => (!assetIds || assetIds.includes(a.id)) && (force || !quoteChecks[a.id])).sort((a, b) => {
             const value = (id: string) => {const item = active.indexedBalances.find(p => p.assetId === id); const usd = Number(item && item.amounts && item.amounts.usd); return Number.isFinite(usd) ? usd : 0;};
             return value(b.id) - value(a.id);
         });
@@ -181,7 +186,7 @@ export default function Sweep() {
             setStatus('Checking Puzzle quote for ' + asset.name + '…');
             const amount = asset.id === 'WAVES' ? minus(active.available, reserveUnits(reserve)) : asset.balance;
             return getQuote(asset.id, outId, amount, Math.round(Number(slippage) * 100), signal);
-        }, (asset, result) => setQuoteChecks(old => ({...old, [asset.id]: result})), cancelled);
+        }, (asset, result) => setQuoteCache(old => ({...old, [quoteCacheKey(asset, quoteInventory.context)]: result})), cancelled);
     });
     const sign = () => run(async signal => {
         if (!review || review.signed) return;
@@ -266,6 +271,19 @@ export default function Sweep() {
             storeReport(await refreshTokenBalances(report, request(signal)));
         }
     });
+    useEffect(() => {
+        const previous = priorQuoteInventory.current;
+        if (!hideUnquoted || !quoteInventory || !previous || previous.context.address !== quoteInventory.context.address ||
+            previous.context.output !== quoteInventory.context.output || previous.context.slippage !== quoteInventory.context.slippage) pendingQuoteIds.current = [];
+        else pendingQuoteIds.current = Array.from(new Set([...pendingQuoteIds.current,
+            ...changedQuoteAssets(previous, quoteInventory, quoteCache).map(a => a.id)]));
+        priorQuoteInventory.current = quoteInventory;
+    }, [active, output, reserve, slippage, hideUnquoted]);
+    useEffect(() => {
+        if (busy || !hideUnquoted || !active || !pendingQuoteIds.current.length) return;
+        const ids = pendingQuoteIds.current; pendingQuoteIds.current = [];
+        checkQuotes(false, ids);
+    }, [busy, active, output, reserve, slippage, hideUnquoted]);
     const display = reports.filter(r => showEmpty || r.used || r.issues.length > 0);
     return <main className={styles.page}><div className={styles.shell}>
         <nav><Link to="/">← Waves IDE</Link><Link to="/dao">PWR DAO</Link><span>Mainnet · Ledger</span></nav>
@@ -344,9 +362,9 @@ export default function Sweep() {
                         {output !== 'WAVES' && output !== USDT_ETH_PPT && <label className={styles.wide}>Custom output asset ID<input value={output} disabled={busy}
                             onChange={e => {setOutput(e.target.value);setQuote(undefined);setReview(undefined);}} placeholder="Waves asset ID"/></label>}
                         <label>Slippage %<input type="number" min="0" max="5" step="0.1" value={slippage} disabled={busy} onChange={e => {setSlippage(e.target.value);setQuote(undefined);setReview(undefined);}}/></label></div>
-                    <div className={styles.row}><label><input type="checkbox" checked={hideUnquoted} disabled={busy} onChange={e => {setHideUnquoted(e.target.checked); if (e.target.checked) checkQuotes();}}/> Hide assets without a swap quote</label>
-                        <button disabled={busy} onClick={checkQuotes}>Recheck quotes</button></div>
-                    {hideUnquoted && <small>Ordered by quoted proceeds. {active.assets.filter(a => a.balance !== '0' && !visibleForQuoteFilter(a, quoteChecks[a.id], output.trim())).length} assets hidden (no route or NFT). Output-token holdings, unchecked assets and request errors stay visible. Checks cover all fungible assets; Stop keeps completed results. Quotes are refreshed before preparing a swap. Uncheck to transfer hidden assets.</small>}
+                    <div className={styles.row}><label><input type="checkbox" checked={hideUnquoted} disabled={busy} onChange={e => {setHideUnquoted(e.target.checked); if (e.target.checked) checkQuotes(false);}}/> Hide assets without a swap quote</label>
+                        <button disabled={busy} onClick={() => checkQuotes()}>Recheck quotes</button></div>
+                    {hideUnquoted && <small>Ordered by cached quoted proceeds. {active.assets.filter(a => a.balance !== '0' && !visibleForQuoteFilter(a, quoteChecks[a.id], output.trim())).length} assets hidden (no route or NFT). The filter stays on after trades; only changed balances are rechecked. Output-token holdings, unchecked assets and request errors stay visible. Recheck quotes updates all estimates, including after changing output or slippage. Stop keeps completed results. Fetch a fresh Puzzle quote before a swap. Uncheck to transfer hidden assets.</small>}
                     {active.assets.filter(a => a.balance !== '0' && (!hideUnquoted || visibleForQuoteFilter(a, quoteChecks[a.id], output.trim()))).sort((a, b) => {
                         if (hideUnquoted) {
                             const qa = quoteChecks[a.id], qb = quoteChecks[b.id];

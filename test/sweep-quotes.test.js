@@ -28,3 +28,45 @@ test('quote checks stop after cancellation and never reclassify service failures
   await assert.rejects(json(PUZZLE_API+'/aggregator/calc?test'),e=>!(e instanceof NoPuzzleRoute));
  }finally{global.fetch=original;}
 });
+
+test('trade refresh retains unchanged quotes and hidden assets while removing stale balance estimates',()=>{
+ const {quoteCacheKey,cachedQuoteChecks,changedQuoteAssets}=require('../src/sweep/quotes');
+ const context={address:'wallet-a',output:'USDT',slippage:'1',reserve:'0.05',available:'100000000'};
+ const before={context,assets:[asset('sold'),asset('unchanged'),asset('illiquid'),asset('USDT'),asset('WAVES')]};
+ const cache={};for(const a of before.assets)cache[quoteCacheKey(a,context)]=a.id==='illiquid'?{status:'no-route',message:'No route'}:{status:'quoted',quote:{expectedOut:'100'}};
+ const after={context:{...context,available:'99500000'},assets:before.assets.map(a=>({...a,balance:a.id==='sold'?'0':a.id==='USDT'?'200':a.balance})).concat([{...asset('new'),balance:'40'}])};
+ const checks=cachedQuoteChecks(after,cache);
+ assert.equal(checks.unchanged,cache[quoteCacheKey(asset('unchanged'),context)]);
+ assert.equal(visibleForQuoteFilter(asset('illiquid'),checks.illiquid,'USDT'),false);
+ assert.equal(checks.sold,undefined);assert.equal(checks.WAVES,undefined);assert.equal(checks.USDT,undefined);
+ assert.deepEqual(changedQuoteAssets(before,after,cache).map(a=>a.id),['WAVES','new']);
+ assert.deepEqual(changedQuoteAssets(after,{...after,assets:after.assets.map(a=>({...a}))},cache),[]);
+});
+
+test('cached quote checks are isolated by account, output, slippage and actual spendable input',()=>{
+ const {quoteCacheKey,cachedQuoteChecks,changedQuoteAssets}=require('../src/sweep/quotes');
+ const context={address:'wallet-a',output:'USDT',slippage:'1',reserve:'0.05',available:'100000000'};
+ const before={context,assets:[asset('token'),asset('WAVES')]};
+ const result={status:'no-route',message:'No route'},cache={};before.assets.forEach(a=>cache[quoteCacheKey(a,context)]=result);
+ for(const change of [{address:'wallet-b'},{output:'WAVES'},{slippage:'2'}]){
+  const next={...before,context:{...context,...change}};
+  assert.deepEqual(cachedQuoteChecks(next,cache),{});assert.deepEqual(changedQuoteAssets(before,next,cache),[]);
+ }
+ const reserveChange={...before,context:{...context,reserve:'0.1'}};
+ assert.deepEqual(cachedQuoteChecks(reserveChange,cache),{token:result});
+ assert.deepEqual(changedQuoteAssets(before,reserveChange,cache),[]);
+ assert.equal(cachedQuoteChecks(before,cache).token,result);
+});
+
+test('incremental checking requests only changed balances, keeps failures visible and can be stopped without losing cache',async()=>{
+ const {quoteCacheKey,cachedQuoteChecks,changedQuoteAssets}=require('../src/sweep/quotes');
+ const context={address:'wallet-a',output:'WAVES',slippage:'1',reserve:'0.05',available:'100000000'};
+ const before={context,assets:[asset('partial'),asset('unchanged'),asset('illiquid')]};
+ const cache={};before.assets.forEach(a=>cache[quoteCacheKey(a,context)]={status:'no-route',message:'No route'});
+ const after={context,assets:before.assets.map(a=>({...a,balance:a.id==='partial'?'50':a.balance}))};
+ const calls=[];
+ await checkAssetQuotes(changedQuoteAssets(before,after,cache),context.output,async a=>{calls.push(a.id);throw Error('Offline');},(a,result)=>cache[quoteCacheKey(a,context)]=result,()=>false);
+ assert.deepEqual(calls,['partial']);const checks=cachedQuoteChecks(after,cache);
+ assert.equal(checks.partial.status,'error');assert.equal(checks.illiquid.status,'no-route');assert.equal(checks.unchanged.status,'no-route');
+ assert.equal(visibleForQuoteFilter(after.assets[0],checks.partial,context.output),true);
+});

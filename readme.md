@@ -262,7 +262,15 @@ Sweep shows the specific cause and controller link; Refresh pool rechecks it.
 The Puzzle output selector offers WAVES, USDT-ETH-PPT (on-chain name
 USDT-ERC20-PPT, asset `9wc3LXNA4TEBsXyKtoLE9mrbDD7WMHXvXrCjZvabLAsi`)
 and custom asset IDs. Output decimals are read from the node; Ethereum USDT
-uses 6 decimals. Changing output clears previous quotes and unsigned reviews.
+uses 6 decimals. Changing output clears the individual swap quote and unsigned review.
+The hide-unquoted preference survives trades and balance refreshes. Filter results
+are cached per account, output, slippage and exact input amount (spendable WAVES
+and fee reserve for WAVES). Unchanged balances keep their estimates and no-route
+results; changed/new balances are checked incrementally after refresh. Sold-out
+assets and output-token holdings need no new quote. Stop retains completed checks
+without restarting the queue. Recheck quotes refreshes all estimates; editing
+quote settings does not launch requests while typing. Cached estimates are only
+for discovery/sorting; the separate Puzzle quote and review flow remains required.
 
 Puzzle split-route rounding is bounded to at most one base unit per extra route.
 The transaction pays only the exact encoded route total; leftover input stays in
