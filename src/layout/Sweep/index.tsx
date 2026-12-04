@@ -11,9 +11,11 @@ import {LedgerAccount} from '../../utils/ledger.transaction';
 import {discoveredIndexedPositions} from '../../sweep/reconcile';
 import {Pool, ScriptCheck, verifyAmmScripts, ammScanRequest} from '../../sweep/amm';
 
+import {BRIDGE, USDT_ETH_PPT, ETH_RECIPIENT, BridgeQuote, getBridgeQuote, fetchRelayerFee, bridgeTemplate, validateBridge} from '../../sweep/bridge';
+import {loadAccounts, storeAccounts} from '../../sweep/accounts';
+
 const explorer = (value: string) => 'https://w8.io/' + value;
-// Ethereum USDT issued by PepeTeam; its on-chain name is USDT-ERC20-PPT.
-const USDT_ETH_PPT = '9wc3LXNA4TEBsXyKtoLE9mrbDD7WMHXvXrCjZvabLAsi';
+
 function Address({value}: {value: string}) {return <a className={styles.address} href={explorer(value)} target="_blank" rel="noopener noreferrer">{value}</a>;}
 function save(value: any, name: string) {
     const url = URL.createObjectURL(new Blob([JSON.stringify(value, null, 2)], {type: 'application/json'}));
@@ -24,21 +26,23 @@ function reserveUnits(text: string): string {
     const [whole, fraction = ''] = text.split('.');
     return units((whole + fraction.padEnd(8, '0')).replace(/^0+(?=\d)/, ''));
 }
-interface Review {report: AccountReport; title: string; tx: any; quote?: Quote; signed?: any; checks?: ScriptCheck[]; pool?: Pool;}
+interface Review {report: AccountReport; title: string; tx: any; quote?: Quote; signed?: any; checks?: ScriptCheck[]; pool?: Pool; bridge?: BridgeQuote;}
 
 export default function Sweep() {
     const reviewPanel = useRef<HTMLElement | null>(null);
     const quotePanel = useRef<HTMLDivElement | null>(null);
+    const [saved] = useState(loadAccounts);
+    const [cacheFailed, setCacheFailed] = useState(false);
     const [reports, setReports] = useState<AccountReport[]>([]);
     const [selected, setSelected] = useState('');
     const [busy, setBusy] = useState(false);
     const [status, setStatus] = useState('');
     const [error, setError] = useState('');
-    const [start, setStart] = useState(0);
-    const [end, setEnd] = useState(49);
-    const [indexedAccounts, setIndexedAccounts] = useState<LedgerAccount[]>([]);
+    const [start, setStart] = useState(saved.length ? saved[0].index : 0);
+    const [end, setEnd] = useState(saved.length ? saved[saved.length - 1].index : 49);
+    const [indexedAccounts, setIndexedAccounts] = useState<LedgerAccount[]>(saved);
     const [scanErrors, setScanErrors] = useState<{address: string; index: number; message: string}[]>([]);
-    const [range, setRange] = useState('No Ledger range scanned yet');
+    const [range, setRange] = useState(saved.length ? 'Saved addresses restored. Scan them to fetch current balances.' : 'No Ledger range scanned yet');
     const [watch, setWatch] = useState('');
     const [recipient, setRecipient] = useState('');
     const [reserve, setReserve] = useState('0.05');
@@ -46,7 +50,7 @@ export default function Sweep() {
     const [slippage, setSlippage] = useState('1');
     const [quote, setQuote] = useState<{asset: Asset; value: Quote; address: string; outDecimals: number; outName: string}>();
     const [review, setReview] = useState<Review>();
-    const [receipts, setReceipts] = useState<{id: string; title: string; status?: string; address?: string}[]>([]);
+    const [receipts, setReceipts] = useState<{id: string; title: string; status?: string; address?: string; bridge?: boolean}[]>([]);
     const [showEmpty, setShowEmpty] = useState(false);
     const [historyPages, setHistoryPages] = useState(20);
     const [hideUnquoted, setHideUnquoted] = useState(false);
@@ -96,14 +100,27 @@ export default function Sweep() {
     const connectAndScan = () => run(async signal => {
         setStatus('Unlock Ledger, open Waves, then choose the device.');
         if (!ledgerConnection.getAccounts(87).length) await ledgerConnection.connect(87, cancelled);
-        setIndexedAccounts([]);
+        let firstPage = true;
         await scanAccounts(signal, async index => {
             setStatus(`Indexing Ledger addresses ${index}–${Math.min(index + 9, end)} before network scanning…`);
             const page = await ledgerConnection.discoverAccounts(index, 87, cancelled);
-            setIndexedAccounts(old => [...old, ...page.filter(a => a.index <= end)]); return page;
+            const replace = firstPage; firstPage = false;
+            setIndexedAccounts(old => [...(replace ? [] : old), ...page.filter(a => a.index <= end)]); return page;
         });
     });
-    const scanIndexed = () => run(signal => scanAccounts(signal, index => Promise.resolve(indexedAccounts.filter(a => a.index >= index && a.index < index + 10))));
+    useEffect(() => {setCacheFailed(!storeAccounts(indexedAccounts));}, [indexedAccounts]);
+    const scanIndexed = () => run(async signal => {
+        const accounts = indexedAccounts.filter(a => a.index >= start && a.index <= end);
+        const req = ammScanRequest(accounts.map(a => a.address), request(signal));
+        setScanErrors([]);
+        for (const account of accounts) {
+            if (signal.aborted) break;
+            setStatus(`Inspecting saved Ledger index ${account.index}. Ledger is not needed.`);
+            try {storeReport(await inspectAccount(account, signal, req, historyPages, storeReport));}
+            catch (e) {if (signal.aborted) throw e; setScanErrors(old => [...old, {address: account.address, index: account.index, message: e.message}]);}
+        }
+        setRange(`Scanned ${accounts.length} saved addresses in indices ${start}–${end}. Unindexed addresses are not covered.`);
+    });
     const retryFailed = () => run(async signal => {
         const failed = scanErrors.slice();
         const req = ammScanRequest(failed.map(a => a.address), request(signal));
@@ -122,7 +139,7 @@ export default function Sweep() {
         }
         setRange('Retry finished. Any remaining failed accounts are listed below.');
     });
-    const indexedRangeReady = indexedAccounts.filter(a => a.index >= start && a.index <= end).length === end - start + 1;
+    const indexedRangeReady = indexedAccounts.some(a => a.index >= start && a.index <= end);
     const reconnectLedger = () => run(async () => {
         setStatus('Reconnect Ledger, unlock it and open Waves, then choose the device.');
         await ledgerConnection.connect(87, cancelled);
@@ -152,6 +169,15 @@ export default function Sweep() {
         setStatus('Checking current balance and transfer fee…'); setReview(undefined);
         const tx = await prepareTransfer(report, asset, recipient.trim(), reserveUnits(reserve), request(signal));
         setReview({report, title: `Transfer ${formatUnits(tx.amount, asset.decimals)} ${asset.name}`, tx});
+    });
+    const bridgeUsdt = (report: AccountReport) => run(async signal => {
+        setStatus('Checking USDT balance, bridge availability and current Ethereum delivery fees…'); setReview(undefined); setQuote(undefined);
+        const req = request(signal), fee = () => fetchRelayerFee(signal);
+        const bridge = await getBridgeQuote(report.account, req, fee);
+        const checks = [BRIDGE];
+        const tx = await prepare(report.account, bridgeTemplate(bridge), req, checks);
+        await validateBridge(bridge, {...tx, sender: report.account.address}, req, fee);
+        setReview({report, title: `Bridge ${formatUnits(bridge.amount, 6)} USDT to Ethereum`, tx, checks, bridge});
     });
     const quoteAsset = (report: AccountReport, asset: Asset) => run(async signal => {
         setQuote(undefined); setReview(undefined); setStatus('Getting an executable Puzzle Swap quote…');
@@ -191,6 +217,7 @@ export default function Sweep() {
     const sign = () => run(async signal => {
         if (!review || review.signed) return;
         if (review.quote) quoteTemplate(review.quote);
+        if (review.bridge) await validateBridge(review.bridge, {...review.tx, sender: review.report.account.address}, request(signal), () => fetchRelayerFee(signal));
         if (review.tx.dApp) await verifyProtocol(review.tx.dApp, request(signal));
         await verifyAmmScripts(review.checks || [], request(signal));
         const a = review.report.account;
@@ -207,6 +234,7 @@ export default function Sweep() {
         if (!review || !review.signed) return;
         if (Date.now() - review.tx.timestamp > 90 * 60000) throw new Error('Transaction is too old. Prepare and sign again.');
         if (review.quote) quoteTemplate(review.quote);
+        if (review.bridge) await validateBridge(review.bridge, {...review.tx, sender: review.report.account.address}, request(signal), () => fetchRelayerFee(signal));
         setStatus('Validating the signed transaction against current chain state…');
         const req = request(signal); const validation = await req('/debug/validate', review.signed);
         if (validation.valid !== true) throw new Error(validation.error || 'Node validation failed.');
@@ -214,7 +242,7 @@ export default function Sweep() {
         await verifyAmmScripts(review.checks || [], req);
         const result = await req('/transactions/broadcast', review.signed);
         if (!result.id) throw new Error('Node did not return a transaction ID. Check the explorer before retrying.');
-        setReceipts(old => [{id: result.id, title: review.title, address: review.report.account.address}, ...old]); setReview(undefined); setQuote(undefined);
+        setReceipts(old => [{id: result.id, title: review.title, address: review.report.account.address, bridge: !!review.bridge}, ...old]); setReview(undefined); setQuote(undefined);
         setStatus('Submitted. Waiting for confirmation…');
         // UTX acceptance is not confirmation. Poll briefly, never resubmit, and
         // retain the receipt even when the user stops or the node is unavailable.
@@ -298,13 +326,14 @@ export default function Sweep() {
                     <option value={20}>Up to 2,000 transactions</option><option value={100}>Up to 10,000 transactions</option><option value={1000}>Up to 100,000 transactions</option>
                 </select></label>
                 <button className={styles.primary} disabled={busy || !!ledgerUnavailableReason()} onClick={connectAndScan}>Index Ledger addresses & scan</button>
-                <button disabled={busy || !indexedRangeReady} onClick={scanIndexed}>Scan indexed addresses</button>
+                <button disabled={busy || !indexedRangeReady} onClick={scanIndexed}>Scan saved addresses</button>
                 {scanErrors.length > 0 && <button disabled={busy} onClick={retryFailed}>Retry failed accounts ({scanErrors.length})</button>}
                 <button disabled={busy || !!ledgerUnavailableReason()} onClick={reconnectLedger}>Reconnect Ledger</button>
                 {busy && <button onClick={() => controller.current?.abort()}>Stop</button>}
             </div>
             {ledgerUnavailableReason() && <p>{ledgerUnavailableReason()}</p>}
-            <small>{range}</small>{indexedAccounts.length > 0 && <small>{indexedAccounts.length} Ledger addresses indexed in this session. Rescanning these addresses does not require Ledger.</small>}
+            <small>{range}</small>{indexedAccounts.length > 0 && <small>{indexedAccounts.length} public Ledger addresses saved in this browser. Rescanning does not require Ledger; signing still does.</small>}
+            {cacheFailed && <p className={styles.warning}>Browser storage is unavailable. Addresses remain available until this page is closed.</p>}
             {scanErrors.map(e => <p key={e.address} className={styles.error}>Ledger index {e.index}: {e.message} <Address value={e.address}/> — retry this index or inspect the address.</p>)}
             <div className={styles.row}><input className={styles.wide} value={watch} disabled={busy} onChange={e => setWatch(e.target.value)} placeholder="Or inspect a mainnet address without connecting" aria-label="Watch address"/>
                 <button disabled={busy || !watch.trim()} onClick={() => run(async signal => {setStatus('Inspecting address…'); const r = await inspectAccount({address: watch.trim(), publicKey: ''}, signal, request(signal), historyPages, storeReport);storeReport(r);setSelected(r.account.address);})}>Inspect address</button>
@@ -362,6 +391,10 @@ export default function Sweep() {
                         {output !== 'WAVES' && output !== USDT_ETH_PPT && <label className={styles.wide}>Custom output asset ID<input value={output} disabled={busy}
                             onChange={e => {setOutput(e.target.value);setQuote(undefined);setReview(undefined);}} placeholder="Waves asset ID"/></label>}
                         <label>Slippage %<input type="number" min="0" max="5" step="0.1" value={slippage} disabled={busy} onChange={e => {setSlippage(e.target.value);setQuote(undefined);setReview(undefined);}}/></label></div>
+                    {active.assets.some(a => a.id === USDT_ETH_PPT && a.balance !== '0') && <div className={styles.item}><div><strong>Bridge USDT to Ethereum</strong>
+                        <small>Send the full USDT-ETH-PPT balance to your saved Ethereum address. Current fees and net received are shown before signing.</small>
+                        <a href={'https://etherscan.io/address/' + ETH_RECIPIENT} target="_blank" rel="noopener noreferrer">{ETH_RECIPIENT}</a></div>
+                        <button disabled={busy} onClick={() => bridgeUsdt(active)}>Bridge USDT to Ethereum</button></div>}
                     <div className={styles.row}><label><input type="checkbox" checked={hideUnquoted} disabled={busy} onChange={e => {setHideUnquoted(e.target.checked); if (e.target.checked) checkQuotes(false);}}/> Hide assets without a swap quote</label>
                         <button disabled={busy} onClick={() => checkQuotes()}>Recheck quotes</button></div>
                     {hideUnquoted && <small>Ordered by cached quoted proceeds. {active.assets.filter(a => a.balance !== '0' && !visibleForQuoteFilter(a, quoteChecks[a.id], output.trim())).length} assets hidden (no route or NFT). The filter stays on after trades; only changed balances are rechecked. Output-token holdings, unchecked assets and request errors stay visible. Recheck quotes updates all estimates, including after changing output or slippage. Stop keeps completed results. Fetch a fresh Puzzle quote before a swap. Uncheck to transfer hidden assets.</small>}
@@ -394,6 +427,10 @@ export default function Sweep() {
         {review && <section className={styles.review} ref={reviewPanel}><div className={styles.heading}><h2>Review · {review.title}</h2><button disabled={busy} onClick={() => setReview(undefined)}>Close</button></div>
             <p>Sender / signer: <Address value={review.report.account.address}/></p>
             {review.tx.recipient && <p>Destination: <Address value={review.tx.recipient}/></p>}
+            {review.bridge && <div><p>Ethereum mainnet destination: <a href={'https://etherscan.io/address/' + ETH_RECIPIENT} target="_blank" rel="noopener noreferrer">{ETH_RECIPIENT}</a></p>
+                <p>Protocol fee: {formatUnits(review.bridge.protocolFee, 6)} USDT · Ethereum delivery fee: {formatUnits(review.bridge.relayerFee, 6)} USDT</p>
+                <p>Receive: <strong>{formatUnits(review.bridge.received, 6)} USDT on Ethereum</strong></p>
+                <small>Waves confirmation starts the bridge transfer. Ethereum delivery is separate; track completion in the <a href="https://bridge.pepe.team/explorer" target="_blank" rel="noopener noreferrer">PepeBridge explorer</a>. Quote expires after 5 minutes.</small></div>}
             <p>Fee: {formatUnits(review.tx.fee)} WAVES · Mainnet · Proof slot 1</p>
             <pre>{JSON.stringify(review.signed || review.tx, null, 2)}</pre>
             <div className={styles.row}><button disabled={busy} onClick={() => save(review.signed || review.tx, 'waves-sweep-transaction.json')}>Export JSON</button>
@@ -404,7 +441,7 @@ export default function Sweep() {
             {busy && <p className={styles.status} role="status">{status}</p>}
             {error && <p className={styles.error} role="alert">{error}</p>}
         </section>}
-        {receipts.length > 0 && <section className={styles.panel}><h2>Submitted transactions</h2><button disabled={busy} onClick={checkReceipts}>Check confirmations</button><p>Open each transaction to confirm execution, then refresh its account.</p>{receipts.map(r => <p key={r.id}><a href={explorer(r.id)} target="_blank" rel="noopener noreferrer">{r.title} · {r.id}</a><small>{r.status || 'Submitted; confirmation not yet checked'}</small></p>)}</section>}
+        {receipts.length > 0 && <section className={styles.panel}><h2>Submitted transactions</h2><button disabled={busy} onClick={checkReceipts}>Check confirmations</button><p>Open each transaction to confirm execution, then refresh its account.</p>{receipts.map(r => <p key={r.id}><a href={explorer(r.id)} target="_blank" rel="noopener noreferrer">{r.title} · {r.id}</a><small>{r.status || 'Submitted; confirmation not yet checked'}</small>{r.bridge && <small>Waves status only. <a href="https://bridge.pepe.team/explorer" target="_blank" rel="noopener noreferrer">Check Ethereum delivery in PepeBridge ↗</a></small>}</p>)}</section>}
         <footer>Coverage is bounded by the scanned account range, history depth and supported protocols. Cooldowns, debt, custom scripts and assets without liquidity can prevent a complete exit. No account is labelled fully swept automatically.</footer>
     </div></main>;
 }

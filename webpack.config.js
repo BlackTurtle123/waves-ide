@@ -199,6 +199,12 @@ module.exports = (args) => {
             hot: true,
             historyApiFallback: true,
             proxy: {
+                // PepeBridge's public fee API does not allow cross-origin POST.
+                '/sweep-bridge/relayer_fee': {
+                    target: 'https://bridge.pepe.team',
+                    changeOrigin: true,
+                    pathRewrite: {'^/sweep-bridge/relayer_fee': '/api/relayer_fee'}
+                },
                 '/api': {
                     target: 'http://localhost:3000'
                 }
