@@ -314,7 +314,7 @@ export default function Sweep() {
     }, [busy, active, output, reserve, slippage, hideUnquoted]);
     const display = reports.filter(r => showEmpty || r.used || r.issues.length > 0);
     return <main className={styles.page}><div className={styles.shell}>
-        <nav><Link to="/">← Waves IDE</Link><Link to="/dao">PWR DAO</Link><span>Mainnet · Ledger</span></nav>
+        <nav><Link to="/">← Waves IDE</Link><Link to="/dao">PWR DAO</Link><Link to="/evm-sweep">EVM fund finder</Link><span>Mainnet · Ledger</span></nav>
         <header><span className={styles.eyebrow}>WALLET CLEANUP</span><h1>Find it. Unlock it.<br/><em>Bring it home.</em></h1>
             <p>Discover Ledger accounts, withdraw protocol positions, then sell through Puzzle Swap or transfer your assets.</p></header>
         <section className={styles.panel}>

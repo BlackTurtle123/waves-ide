@@ -8,6 +8,7 @@ import ImportAccountDialog from './Dialogs/ImportAccountDialog';
 import Footer from './Footer';
 import Dao from './Dao';
 import Sweep from './Sweep';
+import EvmSweep from './EvmSweep';
 import Main from './Main';
 import Bottom from './Bottom';
 import SidePanel from './SidePanel';
@@ -59,6 +60,7 @@ export default class App extends React.Component<IInjectedProps> {
                 <Router history={this.props.history}>
                     <Switch>
                     <Route exact path="/dao" render={() => <Dao/>}/>
+                    <Route exact path="/evm-sweep" render={() => <EvmSweep/>}/>
                     <Route exact path="/sweep" render={() => <Sweep/>}/>
                     <Route render={() => <div className={styles.layout}>
                         <div className={styles.sideAndMain}>
