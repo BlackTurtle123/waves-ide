@@ -29,6 +29,7 @@ export function validAddress(address: string): boolean {
     try { return libs.crypto.verifyAddress(address, {chainId: 87}); } catch (_) { return false; }
 }
 export function integer(value: any, label: string): number {
+    if (typeof value === 'string' && /^(0|[1-9][0-9]*)$/.test(value)) value = Number(value);
     if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) throw new Error(`Invalid ${label}; refresh or check the node.`);
     return value;
 }
@@ -37,8 +38,9 @@ export function state(entries: Entry[]): State {
     const result: State = Object.create(null);
     for (const entry of entries) {
         // Do not silently round chain integers. Negative sentinel values are kept.
-        if (entry.type === 'integer' && !Number.isSafeInteger(entry.value)) throw new Error(`Unsafe integer in ${entry.key}`);
-        result[entry.key] = entry.value;
+        const value = entry.type === 'integer' && typeof entry.value === 'string' && /^-?(0|[1-9][0-9]*)$/.test(entry.value) ? Number(entry.value) : entry.value;
+        if (entry.type === 'integer' && !Number.isSafeInteger(value)) throw new Error(`Unsafe integer in ${entry.key}`);
+        result[entry.key] = value;
     }
     return result;
 }

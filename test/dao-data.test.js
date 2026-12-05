@@ -109,3 +109,11 @@ test('public holder tables work without login; a node failure never becomes a fa
     assert.equal(result.positions.length, 0); assert.equal(result.arkimals[0].holders.length, 2);
     await assert.rejects(loadSnapshot(user, fixtureRequest(withdrawal)), /node unavailable/);
 });
+
+test('exact string-form node integers retain DAO safety checks', () => {
+ const {integer,state}=require('../src/dao/data');
+ assert.equal(integer('123','amount'),123);
+ assert.equal(state([{key:'sentinel',type:'integer',value:'-1'}]).sentinel,-1);
+ assert.throws(()=>integer('9007199254740993','amount'),/Invalid/);
+ assert.throws(()=>state([{key:'large',type:'integer',value:'9007199254740993'}]),/Unsafe/);
+});

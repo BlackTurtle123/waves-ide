@@ -25,11 +25,41 @@ test('cannot sign before a Ledger account has been connected', async () => {
 });
 
 test('device rejection, locked app and unsupported versions have actionable messages', () => {
-    assert.match(ledgerError({statusCode: 0x6985}), /rejected/);
+    assert.match(ledgerError({statusCode: 0x6985}), /0x6985: conditions not satisfied/);
+    assert.doesNotMatch(ledgerError({statusCode: 0x6985}), /rejected/);
     assert.match(ledgerError({status: 0x9100}), /rejected/);
     assert.match(ledgerError({statusCode: 0x6986}), /Unlock Ledger/);
     assert.match(ledgerError({statusCode: 0x5515}), /locked.*PIN.*Waves/);
     assert.match(ledgerError({statusCode: 0x9104}), /does not support/);
+    assert.match(ledgerError({statusCode: 0x9105}), /decode.*0x9105/);
+    assert.match(ledgerError({status: 0x9106}), /decode.*0x9106/);
+    assert.match(ledgerError({id: 'InvalidSequence'}), /Unplug Ledger.*Reconnect Ledger/);
+});
+
+test('a USB framing error during scanning drops the session instead of reusing unread packets', async () => {
+    const {connection} = addressDevice();
+    let closed = 0, reads = 0;
+    connection.transport = {close: async () => {closed++;}};
+    connection.waves.getWalletPublicKey = async () => {reads++; throw Object.assign(new Error('Invalid sequence'), {id: 'InvalidSequence'});};
+    await assert.rejects(connection.discoverAccounts(0, 84), /Invalid sequence/);
+    assert.equal(closed, 1); assert.equal(reads, 1);
+    assert.equal(connection.getAccount(84), undefined);
+    assert.deepEqual(connection.getAccounts(84), []);
+    await assert.rejects(connection.discoverAccounts(0, 84), /Connect Ledger first/);
+    assert.equal(reads, 1, 'no automatic retry');
+});
+
+test('a USB framing error during signing drops the session without adding a proof or retrying', async () => {
+    const {connection} = addressDevice();
+    const account = await connection.selectAccount(0, 84);
+    let signed = 0, closed = 0;
+    connection.transport = {close: async () => {closed++;}};
+    connection.waves.signTransaction = async () => {signed++; throw Object.assign(new Error('Invalid sequence'), {id: 'InvalidSequence'});};
+    const tx = {type: 4, version: 3, chainId: 84, senderPublicKey: account.publicKey,
+        recipient: account.address, amount: '100000', fee: 100000, timestamp: Date.now(), attachment: '', proofs: []};
+    await assert.rejects(connection.sign(tx, '', 84, 0, () => false), /Invalid sequence/);
+    assert.equal(closed, 1); assert.equal(signed, 1); assert.deepEqual(tx.proofs, []);
+    await assert.rejects(connection.sign(tx, '', 84, 0, () => false), /Connect Ledger first/);
 });
 
 const {libs} = require('@waves/waves-transactions');

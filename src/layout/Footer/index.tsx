@@ -33,6 +33,7 @@ class Footer extends React.Component<IInjectedProps> {
                                 <Link className={styles.link} href={link} key={name}>{name}</Link>)
                         }
                                 <RouterLink className={styles.link} to="/dao">PWR DAO</RouterLink>
+                                <RouterLink className={styles.link} to="/sweep">Wallet sweep</RouterLink>
                                 <a className={styles.link} onClick={this.openHotKeysPage} >Hotkeys</a>
                     </div>
                     <div>
