@@ -1,6 +1,6 @@
 # EVM fund finder
 
-`/evm-sweep` imports public addresses from MetaMask, pasted addresses, or Ledger's Ethereum app. MetaMask can expose only the accounts selected in its permission prompt; repeat the import to grant additional accounts. The default watch address is the Ethereum recipient already used by Waves Sweep.
+`/evm-sweep` imports public addresses from MetaMask, pasted addresses, or Ledger's Ethereum app. MetaMask can expose only the accounts selected in its permission prompt; repeat the import to grant additional accounts. Import reads the full account permission grant as well as `eth_accounts`, which can return only the selected account. The default watch address is the Ethereum recipient already used by Waves Sweep.
 
 Ledger discovery defaults to indices 0–49 over Ledger Live (`44'/60'/i'/0/0`), BIP44/MetaMask (`44'/60'/0'/0/i`) and legacy MEW (`44'/60'/0'/i`). Addresses are verified against the device public key and saved immediately. After indexing, network scanning needs no device. A device failure preserves and scans addresses obtained so far. Empty accounts do not terminate discovery. Other derivation paths, indices, passphrase wallets, and smart accounts are not automatically enumerated.
 

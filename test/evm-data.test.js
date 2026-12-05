@@ -42,7 +42,12 @@ test('saved accounts, exact paths, and labelled report snapshots survive reload 
  try{let accounts=mergeAccount([],{address,paths:["44'/60'/0'/0/0"]});accounts=mergeAccount(accounts,{address:address.toLowerCase(),paths:["44'/60'/0'/0/0","44'/60'/0'/0"]});assert.equal(accounts.length,1);assert.equal(accounts[0].paths.length,2);const report=emptyReport(accounts[0].address);assert.equal(saveEvm(accounts,[report]),true);assert.deepEqual(loadEvm(),{accounts,reports:[report]});}finally{delete global.localStorage;}
 });
 test('MetaMask imports all granted accounts, requests no signature, and preserves rejection',async()=>{
- const methods=[];const accounts=await importMetaMask({request:async r=>{methods.push(r.method);return r.method==='eth_accounts'?[address,address.toLowerCase(),'0x0000000000000000000000000000000000000001']:[];}});
- assert.equal(accounts.length,2);assert.deepEqual(methods,['wallet_requestPermissions','eth_accounts']);
+ const methods=[];const accounts=await importMetaMask({request:async r=>{methods.push(r.method);return r.method==='eth_accounts'?[address]:[{parentCapability:'eth_accounts',caveats:[{type:'restrictReturnedAccounts',value:[address,address.toLowerCase(),'0x0000000000000000000000000000000000000001']}]}];}});
+ assert.equal(accounts.length,2);assert.deepEqual(methods,['wallet_requestPermissions','wallet_getPermissions','eth_accounts']);
  const denied=Object.assign(Error('rejected'),{code:4001});await assert.rejects(importMetaMask({request:async()=>{throw denied}}),/rejected/);
+});
+
+test('MetaMask keeps mobile compatibility when permission methods are unsupported',async()=>{
+ const methods=[];const accounts=await importMetaMask({request:async r=>{methods.push(r.method);if(r.method.startsWith('wallet_'))throw Object.assign(Error('unsupported'),{code:4200});return [address];}});
+ assert.equal(accounts.length,1);assert.deepEqual(methods,['wallet_requestPermissions','eth_requestAccounts','wallet_getPermissions','eth_accounts']);
 });
