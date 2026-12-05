@@ -199,17 +199,7 @@ module.exports = (args) => {
             hot: true,
             historyApiFallback: true,
             proxy: {
-                '/evm-api/v1/user/': {
-                    target: 'https://api.rabby.io',
-                    changeOrigin: true,
-                    pathRewrite: {'^/evm-api': ''},
-                    bypass: function(req, res) {
-                        if (!req.url || !req.url.startsWith('/evm-api/')) return;
-                        if (req.method !== 'GET' || !/^\/evm-api\/v1\/user\/(total_balance|complex_protocol_list|token_list)\?/.test(req.url)) {
-                            return false;
-                        }
-                    }
-                },
+                '/evm-api/v1/user/': require('./scripts/evm-proxy')(process.env.DEBANK_ACCESS_KEY),
                 // PepeBridge's public fee API does not allow cross-origin POST.
                 '/sweep-bridge/relayer_fee': {
                     target: 'https://bridge.pepe.team',

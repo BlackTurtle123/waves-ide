@@ -80,7 +80,7 @@ export function api(signal: AbortSignal): Api {
             throw new Error('Portfolio service is unavailable.');
         };
         const job = queue.then(work);
-        queue = job.then(() => delay(400, signal), () => delay(400, signal)).catch(() => undefined);
+        queue = job.then(() => delay(1000, signal), () => delay(1000, signal)).catch(() => undefined);
         return job;
     };
 }
