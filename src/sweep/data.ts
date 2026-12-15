@@ -527,8 +527,9 @@ export function validateQuoteRoutes(q: any, assetIn: string, assetOut: string, a
             // the display route. Only tags implemented by the pinned aggregator
             // are accepted; pool, assets and amount must still match exactly.
             let poolMatches = fields[0] === e.pool || e.type === 'pepe' && ['d', 'w', 's'].some(tag => fields[0] === e.pool + '-' + tag);
-            // A limit hop displays FROM-TO, but the contract consumes a list
-            // of orderId>inputAmount pairs, not a pool address.
+            // A limit hop displays an unordered market pair, but the contract
+            // consumes orderId>inputAmount pairs, not a pool address. Its real
+            // direction is bound below and checked against live order tokens.
             if (e.type === 'limit') {
                 const orders = limitOrders(fields[0]);
                 const sum = orders.reduce((total, order) => {
@@ -536,7 +537,8 @@ export function validateQuoteRoutes(q: any, assetIn: string, assetOut: string, a
                     if (next.isNegative()) throw new Error('Limit order amount overflow.');
                     return next;
                 }, Long.ZERO).toString();
-                poolMatches = e.pool === e.from + '-' + e.to && sum === units(e.amountIn) && (hop !== 0 || sum === input);
+                const pairMatches = e.pool === e.from + '-' + e.to || e.pool === e.to + '-' + e.from;
+                poolMatches = pairMatches && sum === units(e.amountIn) && (hop !== 0 || sum === input);
             }
             if (fields.length !== 4 || !poolMatches || fields[1] !== e.type || fields[2] !== e.from || fields[3] !== e.to) throw new Error('Puzzle parameters do not match the displayed route.');
             previous = e.to;

@@ -1,0 +1,122 @@
+{
+  "routes": [
+    {
+      "realPrice": 0.0033251295966029723,
+      "marketPrice": 0.00397705625,
+      "in": 23550000000,
+      "allIn": 135982442,
+      "exchanges": [
+        {
+          "from": "59muEkmqg3qLUkrwSD7L7ZYhVuoDuqkeono4FvDFHv84",
+          "to": "WAVES",
+          "pool": "3PNVFWopwCD9CgGXkpYWEY94oQ5XCAEXBmQ",
+          "type": "swopfi",
+          "amountIn": 23550000000,
+          "amountOut": 91358214668,
+          "datas": 4,
+          "actions": 5
+        },
+        {
+          "from": "WAVES",
+          "to": "G5WWWzzVsWRyzGf32xojbnfp7gXbWrgqJT8RcVWEfLmC",
+          "pool": "3PKfrupEydU2nZAghVjZAfvCwMBkzuR1F52",
+          "type": "wx",
+          "amountIn": 91358214668,
+          "amountOut": 78326383,
+          "datas": 8,
+          "actions": 9
+        },
+        {
+          "from": "G5WWWzzVsWRyzGf32xojbnfp7gXbWrgqJT8RcVWEfLmC",
+          "to": "9wc3LXNA4TEBsXyKtoLE9mrbDD7WMHXvXrCjZvabLAsi",
+          "pool": "3PQtT2o7g8HmcZLGodx4L7YDe7ngb26wjYk",
+          "type": "pepe",
+          "amountIn": 78326383,
+          "amountOut": 78306802,
+          "datas": 6,
+          "actions": 2
+        }
+      ],
+      "datas": 18,
+      "actions": 16
+    },
+    {
+      "realPrice": 0.0033000063960639606,
+      "marketPrice": 0.00390606875,
+      "in": 14227500000,
+      "allIn": 114534700,
+      "exchanges": [
+        {
+          "from": "59muEkmqg3qLUkrwSD7L7ZYhVuoDuqkeono4FvDFHv84",
+          "to": "WAVES",
+          "pool": "3P2A54fWwUktfGVDpNdGaDPdgGbfA3LR1aV",
+          "type": "puzzle",
+          "amountIn": 14227500000,
+          "amountOut": 54262912198,
+          "datas": 3,
+          "actions": 2
+        },
+        {
+          "from": "WAVES",
+          "to": "AP4Cb5xLYGH6ZigHreCZHoXpQTWDkPsG2BHqfDUx6taJ",
+          "pool": "3P6HXNNpfDKwPtUntvFfPrAsrTVTRYGzPBB",
+          "type": "swopfi",
+          "amountIn": 54262912198,
+          "amountOut": 57901319,
+          "datas": 4,
+          "actions": 5
+        },
+        {
+          "from": "AP4Cb5xLYGH6ZigHreCZHoXpQTWDkPsG2BHqfDUx6taJ",
+          "to": "9wc3LXNA4TEBsXyKtoLE9mrbDD7WMHXvXrCjZvabLAsi",
+          "pool": "3P3tJNZWVH6uHvX5JMP1Qy8U7idDWVT9jXw",
+          "type": "wx",
+          "amountIn": 57901319,
+          "amountOut": 46950841,
+          "datas": 0,
+          "actions": 3
+        }
+      ],
+      "datas": 7,
+      "actions": 10
+    },
+    {
+      "realPrice": 0.0031289941795059916,
+      "marketPrice": 0.0035147229166666667,
+      "in": 10222500000,
+      "allIn": 105425690,
+      "exchanges": [
+        {
+          "from": "59muEkmqg3qLUkrwSD7L7ZYhVuoDuqkeono4FvDFHv84",
+          "to": "WAVES",
+          "pool": "3PAZsTidSJHjo1xxqY9t3Rvuk144u3EHQXQ",
+          "type": "puzzle",
+          "amountIn": 10222500000,
+          "amountOut": 39982679306,
+          "datas": 3,
+          "actions": 2
+        },
+        {
+          "from": "WAVES",
+          "to": "9wc3LXNA4TEBsXyKtoLE9mrbDD7WMHXvXrCjZvabLAsi",
+          "pool": "9wc3LXNA4TEBsXyKtoLE9mrbDD7WMHXvXrCjZvabLAsi-WAVES",
+          "type": "limit",
+          "amountIn": 39982679306,
+          "amountOut": 31986143,
+          "datas": 6,
+          "actions": 4
+        }
+      ],
+      "datas": 9,
+      "actions": 6
+    }
+  ],
+  "aggregatedProfit": 51818096,
+  "estimatedOut": 157243786,
+  "cleanOut": 156787779,
+  "priceImpact": 0.1507796269916868,
+  "parameters": "23550000000/3PNVFWopwCD9CgGXkpYWEY94oQ5XCAEXBmQ,swopfi,59muEkmqg3qLUkrwSD7L7ZYhVuoDuqkeono4FvDFHv84,WAVES;3PKfrupEydU2nZAghVjZAfvCwMBkzuR1F52,wx,WAVES,G5WWWzzVsWRyzGf32xojbnfp7gXbWrgqJT8RcVWEfLmC;3PQtT2o7g8HmcZLGodx4L7YDe7ngb26wjYk-w,pepe,G5WWWzzVsWRyzGf32xojbnfp7gXbWrgqJT8RcVWEfLmC,9wc3LXNA4TEBsXyKtoLE9mrbDD7WMHXvXrCjZvabLAsi|14227500000/3P2A54fWwUktfGVDpNdGaDPdgGbfA3LR1aV,puzzle,59muEkmqg3qLUkrwSD7L7ZYhVuoDuqkeono4FvDFHv84,WAVES;3P6HXNNpfDKwPtUntvFfPrAsrTVTRYGzPBB,swopfi,WAVES,AP4Cb5xLYGH6ZigHreCZHoXpQTWDkPsG2BHqfDUx6taJ;3P3tJNZWVH6uHvX5JMP1Qy8U7idDWVT9jXw,wx,AP4Cb5xLYGH6ZigHreCZHoXpQTWDkPsG2BHqfDUx6taJ,9wc3LXNA4TEBsXyKtoLE9mrbDD7WMHXvXrCjZvabLAsi|10222500000/3PAZsTidSJHjo1xxqY9t3Rvuk144u3EHQXQ,puzzle,59muEkmqg3qLUkrwSD7L7ZYhVuoDuqkeono4FvDFHv84,WAVES;16220>39982679306,limit,WAVES,9wc3LXNA4TEBsXyKtoLE9mrbDD7WMHXvXrCjZvabLAsi",
+  "actions": 42,
+  "datas": 54,
+  "error": ""
+}
