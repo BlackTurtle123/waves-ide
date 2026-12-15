@@ -286,3 +286,44 @@ test('multiple limit orders must exactly total the displayed input and preserve 
  assert.throws(()=>validateQuoteRoutes({...q,parameters:q.parameters.replace(',limit,',',wx,')},publicKey,'WAVES','100'));
  assert.throws(()=>validateQuoteRoutes({...q,parameters:q.parameters.replace(',WAVES',','+recipient)},publicKey,'WAVES','100'));
 });
+
+test('480 Arkimals Egg quote accepts a reverse market label while binding limit-order direction and amount', async () => {
+    const q = require('./fixtures/puzzle-480-egg-usdt-quote.json');
+    const egg = '59muEkmqg3qLUkrwSD7L7ZYhVuoDuqkeono4FvDFHv84';
+    const usdt = '9wc3LXNA4TEBsXyKtoLE9mrbDD7WMHXvXrCjZvabLAsi';
+    const {verifyQuoteLimitOrders, PUZZLE_LIMIT_ORDERS} = require('../src/sweep/data');
+    const entries = [
+        {key: 'order_16220_token0', value: usdt},
+        {key: 'order_16220_token1', value: 'WAVES'},
+        {key: 'order_16220_status', value: 'active'}
+    ];
+    validateQuoteRoutes(q, egg, usdt, '48000000000');
+    await verifyQuoteLimitOrders(q, async path => {
+        assert(path.startsWith('/addresses/data/' + PUZZLE_LIMIT_ORDERS + '?matches='));
+        return entries;
+    });
+    const original = global.fetch;
+    global.fetch = async url => ({ok: true, json: async () => url.includes('/aggregator/calc?') ? q : entries});
+    try {
+        const quote = await getQuote(egg, usdt, '48000000000', 100);
+        const tx = quoteTemplate(quote);
+        assert.deepEqual(tx.payment, [{assetId: egg, amount: '48000000000'}]);
+        assert.equal(tx.call.args[0].value, q.parameters);
+        assert.equal(tx.call.args[1].value, '155219901');
+    } finally {global.fetch = original;}
+    for (const pool of ['unrelated', egg + '-WAVES', usdt + '-' + egg]) {
+        const changed = JSON.parse(JSON.stringify(q));
+        changed.routes[2].exchanges[1].pool = pool;
+        assert.throws(() => validateQuoteRoutes(changed, egg, usdt, '48000000000'), /displayed route/);
+    }
+    for (const replacement of ['16220>39982679305', '16220>39982679307']) {
+        assert.throws(() => validateQuoteRoutes({...q, parameters: q.parameters.replace('16220>39982679306', replacement)}, egg, usdt, '48000000000'));
+    }
+    assert.throws(() => validateQuoteRoutes({...q, parameters: q.parameters.replace(',limit,WAVES,' + usdt, ',limit,' + usdt + ',WAVES')}, egg, usdt, '48000000000'));
+    await assert.rejects(verifyQuoteLimitOrders(q, async () => [
+        {key: 'order_16220_token0', value: 'WAVES'},
+        {key: 'order_16220_token1', value: usdt}, entries[2]
+    ]), /quoted assets/);
+    await assert.rejects(verifyQuoteLimitOrders(q, async () => [entries[0], entries[1],
+        {key: 'order_16220_status', value: 'cancelled'}]), /limit order changed/);
+});
